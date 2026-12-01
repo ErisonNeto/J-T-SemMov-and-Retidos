@@ -5,6 +5,7 @@ import csv
 import hashlib
 import os
 import re
+from functools import lru_cache
 from itertools import chain, islice
 import shutil
 import time
@@ -673,144 +674,171 @@ def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
                 "motivo_1": "K", "aging_label": "O", "motivo_2": "T",
             }
 
-    raise ValueError(f"{path.name}: não encontrei nenhuma aba válida de Sem Mov.")
+    raise ValueError(f"{path.name}: não encontrei nendef mapear_abas_sem_mov(path: Path) -> dict[str, list[str]]:
+    """Descobre datas operacionais em TODAS as linhas de TODAS as worksheets.
 
-
-def mapear_abas_sem_mov(path: Path) -> dict[str, list[str]]:
-    """Mapeia dias operacionais por worksheet sem ler o Excel inteiro.
-
-    Exportacoes JMS podem repartir mais de 500 mil registros em varias
-    abas: algumas representam DIAS DIFERENTES, outras o MESMO dia. Jamais
-    se deve usar somente sheet1 e omitir as abas subsequentes.
+    Um mesmo sheet do JMS pode cruzar a meia-noite entre 27/11 e 28/11.
+    A data da primeira linha nao representa a data de toda a aba.
+    Resultados sao armazenados apenas durante esta execucao e vinculados ao
+    tamanho/mtime do arquivo, para nao repetir a leitura de milhoes de linhas.
     """
-    principal, linha_cabecalho, mapa = localizar_layout_sem_mov(path)
+    path = path.resolve()
+    st = path.stat()
+    return _mapear_abas_sem_mov_cache(path, st.st_size, st.st_mtime_ns)
+
+
+@lru_cache(maxsize=16)
+def _mapear_abas_sem_mov_cache(
+    path: Path, tamanho: int, modificado_ns: int
+) -> dict[str, list[str]]:
+    _ = (tamanho, modificado_ns)
+    principal, cab_linha, mapa = localizar_layout_sem_mov(path)
+
+    colunas_criticas = {
+        mapa.get(campo, "") for campo in
+        ("remessa", "pedidos", "base_codigo", "aging_label")
+    }
+    colunas_criticas.discard("")
+    colunas_criticas.add("A")
+    if len(colunas_criticas) < 5:
+        raise ValueError(f"{path.name}: layout sem colunas confiaveis para Sem Mov.")
+
+    nomes_data = {"data", "data de referencia", "data do relatorio",
+                  "data da consulta", "data operacional", "data do snapshot"}
+    exportacao = data_exportacao_nome(path)
+    referencia = None
+    por_dia: dict[str, list[str]] = {}
+    totais: dict[str, int] = {}
+
     with zipfile.ZipFile(path) as z:
         abas = _sheet_paths(z)
         if not abas:
-            raise ValueError(f"{path.name}: arquivo sem worksheets.")
-        if len(abas) == 1:
-            dia = data_referencia(path, "sem_mov")
-            return {dia.isoformat(): [principal]}
-
+            raise ValueError(f"{path.name}: nao ha worksheets no XLSX.")
         strings = _shared_strings(z)
-        colunas_criticas = {
-            mapa.get(campo, "") for campo in
-            ("remessa", "pedidos", "base_codigo", "aging_label")
-        }
-        colunas_criticas.discard("")
-        colunas_criticas.add("A")
-        if len(colunas_criticas) < 5:
-            raise ValueError(
-                f"{path.name}: colunas insuficientes para comparar as abas."
-            )
-        referencia: dict[str, str] = {}
-        resultado: dict[str, list[str]] = {}
-        nomes_data = {"data", "data de referencia", "data do relatorio",
-                      "data da consulta", "data operacional", "data do snapshot"}
-        exportacao = data_exportacao_nome(path)
+
         for aba in abas:
             cabecalho = None
-            primeiro = None
+            linhas_aba = 0
             with z.open(aba) as f:
                 for _, row in etree.iterparse(
                     f, events=("end",), tag=NS + "row"
                 ):
-                    numero = int(row.get("r") or 0)
-                    if numero < linha_cabecalho:
-                        row.clear()
-                        continue
+                    numero_linha = int(row.get("r") or 0)
                     valores = {}
                     for cell in row.findall(NS + "c"):
                         col = _col(cell.get("r", ""))
                         if col in colunas_criticas:
                             valores[col] = _valor_cell(cell, strings)
-                    if numero == linha_cabecalho:
+
+                    if numero_linha == cab_linha:
                         cabecalho = {
                             col: normalizar(valores.get(col, ""))
                             for col in colunas_criticas
                         }
-                    elif numero > linha_cabecalho and valores:
-                        primeiro = valores
-                        row.clear()
-                        break
+                        if cabecalho.get("A") not in nomes_data:
+                            if len(abas) == 1:
+                                # Compatibilidade com exportacao antiga de
+                                # aba unica e sem coluna Data confiavel.
+                                dia = data_referencia(path, "sem_mov")
+                                return {dia.isoformat(): [principal]}
+                            raise ValueError(
+                                f"{path.name}: {aba} sem cabecalho Data na coluna A."
+                            )
+                        if any(
+                            not cabecalho.get(col) for col in colunas_criticas
+                        ):
+                            raise ValueError(
+                                f"{path.name}: {aba} sem colunas obrigatorias."
+                            )
+                        if referencia is None:
+                            referencia = cabecalho
+                        elif cabecalho != referencia:
+                            raise ValueError(
+                                f"{path.name}: cabecalhos divergentes em {aba}."
+                            )
+
+                    elif numero_linha > cab_linha:
+                        if not valores:
+                            row.clear()
+                            while row.getprevious() is not None:
+                                del row.getparent()[0]
+                            continue
+                        # Nao contar uma linha vazia formatada como pacote.
+                        if not any(texto(v) for v in valores.values()):
+                            row.clear()
+                            while row.getprevious() is not None:
+                                del row.getparent()[0]
+                            continue
+                        instante = _excel_ou_texto_para_datetime(
+                            valores.get("A", "")
+                        )
+                        if instante is None:
+                            raise ValueError(
+                                f"{path.name}: {aba}, linha {numero_linha}, "
+                                f"Data invalida: {valores.get('A', '')!r}."
+                            )
+                        dia = instante.date()
+                        if exportacao is not None and dia > exportacao:
+                            raise ValueError(
+                                f"{path.name}: data {dia} na linha "
+                                f"{numero_linha} de {aba} posterior a "
+                                f"exportacao de {exportacao}."
+                            )
+                        chave = dia.isoformat()
+                        destinos = por_dia.setdefault(chave, [])
+                        if aba not in destinos:
+                            destinos.append(aba)
+                        totais[chave] = totais.get(chave, 0) + 1
+                        linhas_aba += 1
+
                     row.clear()
                     while row.getprevious() is not None:
                         del row.getparent()[0]
 
-            if not cabecalho or cabecalho.get("A") not in nomes_data:
+            if not cabecalho or not linhas_aba:
                 raise ValueError(
-                    f"{path.name}: {aba} nao possui cabecalho Data na coluna A. "
-                    "Nao e seguro ignorar a aba nem atribuir data por nome."
+                    f"{path.name}: {aba} sem cabecalho ou linhas de Sem Mov."
                 )
-            if any(not cabecalho.get(col) for col in colunas_criticas):
-                raise ValueError(
-                    f"{path.name}: {aba} sem colunas obrigatorias de Sem Mov."
-                )
-            if not referencia:
-                referencia = cabecalho
-            elif cabecalho != referencia:
-                raise ValueError(
-                    f"{path.name}: {aba} tem layout diferente da primeira aba. "
-                    "Exportacao nao pode ser consolidada automaticamente."
-                )
-            if not primeiro:
-                raise ValueError(f"{path.name}: {aba} sem linhas operacionais.")
-            instante = _excel_ou_texto_para_datetime(primeiro.get("A", ""))
-            if instante is None:
-                raise ValueError(
-                    f"{path.name}: data operacional invalida em {aba}."
-                )
-            dia = instante.date()
-            if exportacao is not None and dia > exportacao:
-                raise ValueError(
-                    f"{path.name}: {aba} data {dia} posterior a exportacao "
-                    f"{exportacao}."
-                )
-            resultado.setdefault(dia.isoformat(), []).append(aba)
 
-    data_nome = data_explicita_do_nome(path)
-    if data_nome is not None and set(resultado) != {data_nome.isoformat()}:
+    explicita = data_explicita_do_nome(path)
+    if explicita is not None and set(por_dia) != {explicita.isoformat()}:
         raise ValueError(
-            f"{path.name}: data explicita do nome nao confere com as "
-            "datas presentes nas worksheets."
+            f"{path.name}: data do nome {explicita} difere das datas "
+            "encontradas nas linhas das worksheets."
         )
+
     print(
-        f"    Sem Mov MULTIABAS: {path.name} | "
-        + ", ".join(
-            f"{dia}: {len(abas)} aba(s)"
-            for dia, abas in sorted(resultado.items())
+        f"    Sem Mov MULTIABAS: {path.name} | " +
+        ", ".join(
+            f"{dia}: {totais[dia]:,} linha(s) em {len(por_dia[dia])} aba(s)"
+            for dia in sorted(por_dia)
         ),
         flush=True,
     )
-    return resultado
+    return por_dia
 
 
 def iter_sem_mov_layout(
     path: Path, data_ref: Optional[date] = None
 ) -> Iterator[dict]:
-    """Le TODAS as abas do dia solicitado, nunca so a primeira."""
+    """Le todos os registros do dia, filtrando pela data de CADA LINHA."""
     sheet, header_row, mapa = localizar_layout_sem_mov(path)
+    por_dia = mapear_abas_sem_mov(path)
+    if data_ref is None and len(por_dia) != 1:
+        raise ValueError(
+            f"{path.name}: arquivo com varias datas de Sem Mov. "
+            "Informe data_ref ou use importar_tres_auto."
+        )
+    dia = data_ref.isoformat() if data_ref else next(iter(por_dia))
+    if dia not in por_dia:
+        raise ValueError(
+            f"{path.name}: nao possui dados de Sem Mov para {dia}."
+        )
+    selecionadas = por_dia[dia]
+    mapa = dict(mapa)
+    mapa["data_operacional"] = "A"
+    colunas = set(mapa.values())
     with zipfile.ZipFile(path) as z:
-        sheets = _sheet_paths(z)
-        if len(sheets) > 1:
-            por_dia = mapear_abas_sem_mov(path)
-            if data_ref is None and len(por_dia) > 1:
-                raise ValueError(
-                    f"{path.name}: Sem Mov contem mais de uma data "
-                    "operacional. Informe data_ref ou use importar_tres_auto."
-                )
-            dia = data_ref.isoformat() if data_ref else next(iter(por_dia))
-            if dia not in por_dia:
-                raise ValueError(
-                    f"{path.name}: nao possui dados de Sem Mov para {dia}."
-                )
-            selecionadas = por_dia[dia]
-            mapa = dict(mapa)
-            mapa["data_operacional"] = "A"
-        else:
-            selecionadas = [sheet]
-
-        colunas = set(mapa.values())
         strings = _shared_strings(z)
         for aba in selecionadas:
             with z.open(aba) as f:
@@ -821,19 +849,32 @@ def iter_sem_mov_layout(
                     if numero_linha <= header_row:
                         row.clear()
                         continue
-                    por_col: dict[str, str] = {}
+
+                    por_col = {}
                     for cell in row.findall(NS + "c"):
                         col = _col(cell.get("r", ""))
                         if col in colunas:
                             por_col[col] = _valor_cell(cell, strings)
-                    if por_col:
-                        yield {
-                            campo: por_col.get(col, "")
-                            for campo, col in mapa.items()
-                        }
+                    if por_col and any(texto(v) for v in por_col.values()):
+                        valor_data = por_col.get("A", "")
+                        instante = _excel_ou_texto_para_datetime(valor_data)
+                        if instante is None:
+                            raise ValueError(
+                                f"{path.name}: {aba}, linha {numero_linha}, "
+                                f"Data invalida {valor_data!r}."
+                            )
+                        if instante.date().isoformat() == dia:
+                            yield {
+                                campo: por_col.get(col, "")
+                                for campo, col in mapa.items()
+                            }
+
                     row.clear()
                     while row.getprevious() is not None:
                         del row.getparent()[0]
+
+
+       del row.getparent()[0]
 
 
 RETIDOS_ALIASES = {
