@@ -674,7 +674,10 @@ def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
                 "motivo_1": "K", "aging_label": "O", "motivo_2": "T",
             }
 
-    raise ValueError(f"{path.name}: não encontrei nendef mapear_abas_sem_mov(path: Path) -> dict[str, list[str]]:
+    raise ValueError(f"{path.name}: não encontrei nenhuma aba válida de Sem Mov.")
+
+
+def mapear_abas_sem_mov(path: Path) -> dict[str, list[str]]:
     """Descobre datas operacionais em TODAS as linhas de TODAS as worksheets.
 
     Um mesmo sheet do JMS pode cruzar a meia-noite entre 27/11 e 28/11.
@@ -873,8 +876,6 @@ def iter_sem_mov_layout(
                     while row.getprevious() is not None:
                         del row.getparent()[0]
 
-
-       del row.getparent()[0]
 
 
 RETIDOS_ALIASES = {
