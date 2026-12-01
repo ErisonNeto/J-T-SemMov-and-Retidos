@@ -10,7 +10,8 @@ Pastas recomendadas:
   dados/               -> Excel de Volume Outlet e Gestao de colaboradores.xlsx
 Opcionalmente os tres tipos tambem podem ficar em dados/entrada/.
 O sistema identifica os arquivos pelo nome, cruza a data operacional
-dos tres tipos, aceita Outlet com multiplas datas, importa Sem Mov e Retidos pela JT API, gera relatorio
+dos tres tipos, aceita Outlet e Sem Mov com multiplas datas/abas, importa
+Sem Mov e Retidos pela JT API, gera relatorio
 percentual e registra hashes para nao reenviar cargas concluidas.
 """
 from __future__ import annotations
@@ -275,8 +276,26 @@ def main() -> None:
                         )
                 continue
 
-            # Sem Mov e Retidos sao snapshots: detecta data da propria
-            # fonte, independentemente da data/hora do download.
+            # Uma exportacao de Sem Mov pode dividir 27, 28 e 29/11 em
+            # tres abas distintas, ou duas abas para o mesmo dia.
+            # Mapeamos todas as datas e evitamos ignorar a sheet2/sheet3.
+            if tipo == "sem_mov":
+                dias_sem_mov = core.mapear_abas_sem_mov(path)
+                for dia in dias_sem_mov:
+                    anterior = agrupados[dia].get(tipo)
+                    if anterior is not None:
+                        if anterior[1] == hash_arquivo:
+                            print(f"DUPLICATA IDENTICA ignorada: {path.name}")
+                            continue
+                        raise RuntimeError(
+                            f"Dois arquivos diferentes de {tipo} para {dia}: "
+                            f"{anterior[0].name} e {path.name}. "
+                            "Mantenha somente o snapshot correto."
+                        )
+                    agrupados[dia][tipo] = (path, hash_arquivo, None)
+                continue
+
+            # Retidos e um snapshot individual com data inferida do XLSX.
             dia = core.data_referencia(path, tipo).isoformat()
             anterior = agrupados[dia].get(tipo)
             if anterior is not None:
