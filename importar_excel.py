@@ -676,32 +676,165 @@ def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
     raise ValueError(f"{path.name}: não encontrei nenhuma aba válida de Sem Mov.")
 
 
-def iter_sem_mov_layout(path: Path) -> Iterator[dict]:
-    sheet, header_row, mapa = localizar_layout_sem_mov(path)
-    colunas = set(mapa.values())
+def mapear_abas_sem_mov(path: Path) -> dict[str, list[str]]:
+    """Mapeia dias operacionais por worksheet sem ler o Excel inteiro.
 
+    Exportacoes JMS podem repartir mais de 500 mil registros em varias
+    abas: algumas representam DIAS DIFERENTES, outras o MESMO dia. Jamais
+    se deve usar somente sheet1 e omitir as abas subsequentes.
+    """
+    principal, linha_cabecalho, mapa = localizar_layout_sem_mov(path)
     with zipfile.ZipFile(path) as z:
+        abas = _sheet_paths(z)
+        if not abas:
+            raise ValueError(f"{path.name}: arquivo sem worksheets.")
+        if len(abas) == 1:
+            dia = data_referencia(path, "sem_mov")
+            return {dia.isoformat(): [principal]}
+
         strings = _shared_strings(z)
-        with z.open(sheet) as f:
-            context = etree.iterparse(f, events=("end",), tag=NS + "row")
-            for _, row in context:
-                numero_linha = int(row.get("r") or 0)
-                if numero_linha <= header_row:
+        colunas_criticas = {
+            mapa.get(campo, "") for campo in
+            ("remessa", "pedidos", "base_codigo", "aging_label")
+        }
+        colunas_criticas.discard("")
+        colunas_criticas.add("A")
+        if len(colunas_criticas) < 5:
+            raise ValueError(
+                f"{path.name}: colunas insuficientes para comparar as abas."
+            )
+        referencia: dict[str, str] = {}
+        resultado: dict[str, list[str]] = {}
+        nomes_data = {"data", "data de referencia", "data do relatorio",
+                      "data da consulta", "data operacional", "data do snapshot"}
+        exportacao = data_exportacao_nome(path)
+        for aba in abas:
+            cabecalho = None
+            primeiro = None
+            with z.open(aba) as f:
+                for _, row in etree.iterparse(
+                    f, events=("end",), tag=NS + "row"
+                ):
+                    numero = int(row.get("r") or 0)
+                    if numero < linha_cabecalho:
+                        row.clear()
+                        continue
+                    valores = {}
+                    for cell in row.findall(NS + "c"):
+                        col = _col(cell.get("r", ""))
+                        if col in colunas_criticas:
+                            valores[col] = _valor_cell(cell, strings)
+                    if numero == linha_cabecalho:
+                        cabecalho = {
+                            col: normalizar(valores.get(col, ""))
+                            for col in colunas_criticas
+                        }
+                    elif numero > linha_cabecalho and valores:
+                        primeiro = valores
+                        row.clear()
+                        break
                     row.clear()
-                    continue
+                    while row.getprevious() is not None:
+                        del row.getparent()[0]
 
-                por_col: dict[str, str] = {}
-                for cell in row.findall(NS + "c"):
-                    col = _col(cell.get("r", ""))
-                    if col in colunas:
-                        por_col[col] = _valor_cell(cell, strings)
+            if not cabecalho or cabecalho.get("A") not in nomes_data:
+                raise ValueError(
+                    f"{path.name}: {aba} nao possui cabecalho Data na coluna A. "
+                    "Nao e seguro ignorar a aba nem atribuir data por nome."
+                )
+            if any(not cabecalho.get(col) for col in colunas_criticas):
+                raise ValueError(
+                    f"{path.name}: {aba} sem colunas obrigatorias de Sem Mov."
+                )
+            if not referencia:
+                referencia = cabecalho
+            elif cabecalho != referencia:
+                raise ValueError(
+                    f"{path.name}: {aba} tem layout diferente da primeira aba. "
+                    "Exportacao nao pode ser consolidada automaticamente."
+                )
+            if not primeiro:
+                raise ValueError(f"{path.name}: {aba} sem linhas operacionais.")
+            instante = _excel_ou_texto_para_datetime(primeiro.get("A", ""))
+            if instante is None:
+                raise ValueError(
+                    f"{path.name}: data operacional invalida em {aba}."
+                )
+            dia = instante.date()
+            if exportacao is not None and dia > exportacao:
+                raise ValueError(
+                    f"{path.name}: {aba} data {dia} posterior a exportacao "
+                    f"{exportacao}."
+                )
+            resultado.setdefault(dia.isoformat(), []).append(aba)
 
-                if por_col:
-                    yield {campo: por_col.get(col, "") for campo, col in mapa.items()}
+    data_nome = data_explicita_do_nome(path)
+    if data_nome is not None and set(resultado) != {data_nome.isoformat()}:
+        raise ValueError(
+            f"{path.name}: data explicita do nome nao confere com as "
+            "datas presentes nas worksheets."
+        )
+    print(
+        f"    Sem Mov MULTIABAS: {path.name} | "
+        + ", ".join(
+            f"{dia}: {len(abas)} aba(s)"
+            for dia, abas in sorted(resultado.items())
+        ),
+        flush=True,
+    )
+    return resultado
 
-                row.clear()
-                while row.getprevious() is not None:
-                    del row.getparent()[0]
+
+def iter_sem_mov_layout(
+    path: Path, data_ref: Optional[date] = None
+) -> Iterator[dict]:
+    """Le TODAS as abas do dia solicitado, nunca so a primeira."""
+    sheet, header_row, mapa = localizar_layout_sem_mov(path)
+    with zipfile.ZipFile(path) as z:
+        sheets = _sheet_paths(z)
+        if len(sheets) > 1:
+            por_dia = mapear_abas_sem_mov(path)
+            if data_ref is None and len(por_dia) > 1:
+                raise ValueError(
+                    f"{path.name}: Sem Mov contem mais de uma data "
+                    "operacional. Informe data_ref ou use importar_tres_auto."
+                )
+            dia = data_ref.isoformat() if data_ref else next(iter(por_dia))
+            if dia not in por_dia:
+                raise ValueError(
+                    f"{path.name}: nao possui dados de Sem Mov para {dia}."
+                )
+            selecionadas = por_dia[dia]
+            mapa = dict(mapa)
+            mapa["data_operacional"] = "A"
+        else:
+            selecionadas = [sheet]
+
+        colunas = set(mapa.values())
+        strings = _shared_strings(z)
+        for aba in selecionadas:
+            with z.open(aba) as f:
+                for _, row in etree.iterparse(
+                    f, events=("end",), tag=NS + "row"
+                ):
+                    numero_linha = int(row.get("r") or 0)
+                    if numero_linha <= header_row:
+                        row.clear()
+                        continue
+                    por_col: dict[str, str] = {}
+                    for cell in row.findall(NS + "c"):
+                        col = _col(cell.get("r", ""))
+                        if col in colunas:
+                            por_col[col] = _valor_cell(cell, strings)
+                    if por_col:
+                        yield {
+                            campo: por_col.get(col, "")
+                            for campo, col in mapa.items()
+                        }
+                    row.clear()
+                    while row.getprevious() is not None:
+                        del row.getparent()[0]
+
 
 RETIDOS_ALIASES = {
     "remessa": {"numero da remessa", "remessa"},
@@ -1050,7 +1183,7 @@ def detectar_indicador(path: Path) -> str:
 
 
 def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iterator[dict]:
-    for r in iter_sem_mov_layout(path):
+    for r in iter_sem_mov_layout(path, data_ref):
         data_linha = texto(r.get("data_operacional"))
         if data_linha:
             dt_linha = _excel_ou_texto_para_datetime(data_linha)
