@@ -61,7 +61,10 @@ def sql_filtro(table):
     if table == TABLES[0]:
         return "data >= %s::date AND data <= %s::date AND indicador IN ('sem_mov', 'retidos')"
     if table == TABLES[1]:
-        return "data >= %s::date AND data <= %s::date"
+        # jt_outlet_volume_diario.data e TEXT no banco existente.
+        # ISO YYYY-MM-DD permite comparacao cronologica como texto,
+        # preservando o indice e sem usar casts da coluna.
+        return "data >= %s::text AND data <= %s::text"
     raise ValueError(f"Tabela nao permitida: {table}")
 
 
