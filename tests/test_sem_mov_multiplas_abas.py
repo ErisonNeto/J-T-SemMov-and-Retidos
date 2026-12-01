@@ -32,13 +32,14 @@ def arquivo_falso(pasta, dias):
 
     with zipfile.ZipFile(destino, "w", compression=zipfile.ZIP_DEFLATED) as z:
         for numero, dia in enumerate(dias, 1):
-            serial = (dia - date(1899, 12, 30)).days
+            dias_linha = dia if isinstance(dia, list) else [dia] * 12
             cabecalho = "".join(
                 celula(col, 1, nome, texto=True)
                 for col, nome in cabecalhos.items()
             )
             linhas = [f'<row r="1">{cabecalho}</row>']
             for r in range(2, 14):
+                serial = (dias_linha[r - 2] - date(1899, 12, 30)).days
                 dados = (
                     celula("A", r, serial),
                     celula("B", r, str(999000000000000 + numero * 100 + r)),
@@ -92,6 +93,46 @@ class TestSemMovMultiplasAbas(unittest.TestCase):
             linhas = list(sem_mov_records(path, gestao, dia))
             self.assertEqual(len(linhas), 24)
             self.assertEqual(len({r["remessa"] for r in linhas}), 24)
+
+    def test_multiplos_dias_misturados_dentro_da_mesma_aba(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            d27, d28, d29 = (
+                date(2026, 11, 27), date(2026, 11, 28), date(2026, 11, 29)
+            )
+            path = arquivo_falso(pasta, [
+                [d27] * 7 + [d28] * 5,
+                [d28] * 6 + [d29] * 6,
+                [d29] * 12,
+            ])
+            self.assertEqual(
+                mapear_abas_sem_mov(path), {
+                    "2026-11-27": ["xl/worksheets/sheet1.xml"],
+                    "2026-11-28": [
+                        "xl/worksheets/sheet1.xml",
+                        "xl/worksheets/sheet2.xml",
+                    ],
+                    "2026-11-29": [
+                        "xl/worksheets/sheet2.xml",
+                        "xl/worksheets/sheet3.xml",
+                    ],
+                }
+            )
+            gestao = {"961001": {"rm": "ORLEAN", "sc": "Teste"}}
+            for dia, esperado in [(d27, 7), (d28, 11), (d29, 18)]:
+                with self.subTest(dia=dia):
+                    registros = list(sem_mov_records(path, gestao, dia))
+                    self.assertEqual(len(registros), esperado)
+                    self.assertTrue(
+                        all(item["data"] == dia.isoformat()
+                            for item in registros)
+                    )
+                    linhas, pedidos, _, sem_gestao = processar_arquivo(
+                        path, "sem_mov", dia, gestao, None, True
+                    )
+                    self.assertEqual(
+                        (linhas, pedidos, sem_gestao),
+                        (esperado, esperado, 0)
+                    )
 
     def test_falha_ao_pedir_dia_ausente(self):
         with tempfile.TemporaryDirectory() as pasta:
