@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Exporta remessas de Sem Mov e Retidos de um S/C entre duas datas.
+"""Exporta remessas de Sem Mov e Retidos de um S/C com aging >4 dias.
 
 Somente leitura no PostgreSQL da VM. Nao atualiza registros, checkpoints,
 nem depende das planilhas JMS locais. Resultado em XLSX no PC J&T.
@@ -28,7 +28,7 @@ HEADERS = [
     "Data", "Indicador", "Remessa", "Pedidos", "Codigo base", "Nome base",
     "S/C no registro", "S/C gestao atual", "R/M no registro",
     "R/M gestao atual", "UF", "Regional", "Aging original", "Aging dias",
-    "Aging >3 dias", "Faixa aging", "Motivo", "Arquivo origem",
+    "Aging >4 dias", "Faixa aging", "Motivo", "Arquivo origem",
     "Criterio de vinculo com S/C",
 ]
 MAX_DATA_ROWS = 1048575
@@ -57,7 +57,7 @@ def faixa(aging):
     if aging is None:
         return "Sem aging"
     n = int(aging)
-    return "0 dias" if n <= 0 else f"{n} dia(s)" if n <= 3 else "Acima de 3 dias"
+    return "0 dias" if n <= 0 else f"{n} dia(s)" if n <= 4 else "Acima de 4 dias"
 
 
 def novo_agregado():
@@ -72,7 +72,7 @@ def atualizar(agg, remessa, pedidos, aging):
     agg["pedidos"] += pedidos
     if remessa:
         agg["remessas"].add(remessa)
-    if aging is not None and int(aging) > 3:
+    if aging is not None and int(aging) > 4:
         agg["pedidos_mais3"] += pedidos
         if remessa:
             agg["remessas_mais3"].add(remessa)
@@ -101,7 +101,7 @@ def main():
     like = "%" + nome + "%"
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", nome).strip("_")
     saida = EXPORTS / (
-        f"{slug}_SemMov_Retidos_{inicio.isoformat()}_a_{fim.isoformat()}.xlsx"
+        f"{slug}_SemMov_Retidos_Acima4dias_{inicio.isoformat()}_a_{fim.isoformat()}.xlsx"
     )
     if saida.exists():
         raise RuntimeError(
@@ -161,7 +161,7 @@ def main():
             }
 
             print(f"BANCO: {banco} | S/C buscado: {nome}")
-            print(f"PERIODO: {inicio} a {fim}")
+            print(f"PERIODO: {inicio} a {fim} | FILTRO: aging > 4 dias (5+)")
             print(f"BASES NA GESTAO ATUAL DO S/C: {len(bases_jadson)}")
             for cod in sorted(bases_jadson):
                 g = gestao[cod]
@@ -194,6 +194,7 @@ def main():
                 FROM public.sem_mov_retidos_detalhe AS d
                 WHERE d.data >= %s::date AND d.data <= %s::date
                   AND d.indicador IN ('sem_mov', 'retidos')
+                  AND d.aging_valor > 4
                   AND (
                       COALESCE(d.sc, '') ILIKE %s
                       OR d.base_codigo::text = ANY(%s::text[])
@@ -229,7 +230,7 @@ def main():
                     normal(r["uf"]) or normal(g.get("uf")),
                     normal(r["regional"]),
                     normal(r["aging_label"]), aging,
-                    int(aging is not None and int(aging) > 3),
+                    int(aging is not None and int(aging) > 4),
                     faixa(aging), normal(r["motivo"]), normal(r["arquivo"]),
                     criterio,
                 ])
@@ -246,7 +247,7 @@ def main():
     ws = wb.create_sheet("Resumo_por_dia")
     ws.append([
         "Data", "Indicador", "Linhas", "Remessas unicas no dia",
-        "Pedidos acumulados", "Remessas aging >3", "Pedidos aging >3",
+        "Pedidos acumulados", "Remessas aging >4", "Pedidos aging >4",
         "Cobertura do indicador no banco",
     ])
     d = inicio
@@ -287,12 +288,13 @@ def main():
         ["Fonte", "PostgreSQL local; public.sem_mov_retidos_detalhe"],
         ["Periodo", f"{inicio} a {fim} (inclusive)"],
         ["Responsavel", nome],
+        ["Filtro", "Somente aging estritamente superior a 4 dias (5 dias ou mais)"],
         ["Criterio", "S/C no snapshot OU base vinculada ao S/C na gestao atual"],
         ["Regional", "Orlean no snapshot OU base da gestao atual Orlean"],
         ["Linhas", "Registros da fonte por dia; nao sao remessas unicas da semana"],
         ["Pedidos", "Soma da coluna pedidos; pode repetir entre snapshots diarios"],
         ["Remessas unicas", "Distinct remessa por dia / indicador / base"],
-        ["Aging >3", "4 dias ou mais; nao equivale a SLA vencido"],
+        ["Aging >4", "Somente 5 dias ou mais; 4 dias exatos nao entram; nao equivale a SLA vencido"],
         ["Cobertura", "Ausencia de snapshot regional nao significa zero operacional"],
         ["Alteracao no banco", "Nenhuma; transacao read-only"],
         ["Remessas totais exportadas", encontrados],
