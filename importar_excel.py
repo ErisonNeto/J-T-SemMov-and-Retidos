@@ -353,7 +353,7 @@ SEM_MOV_COLUNAS = {
     "motivo_1": "K",
     "ultima_movimentacao": "M",
     "aging_label": "N",
-    "unidade_responsavel": "V",
+    "unidade_responsavel": "U",
 }
 
 
@@ -375,7 +375,7 @@ def _ler_amostra_sem_mov(z, aba, strings, max_linhas=100):
             elif nr > 1 and dados:
                 total += 1
                 codigo_remessa = texto(dados.get("B"))
-                unidade = texto(dados.get("V"))
+                unidade = texto(dados.get("U"))
                 data_ok = _excel_ou_texto_para_datetime(dados.get("A")) is not None
                 n_ok = aging_sem_mov(dados.get("N")) is not None
                 m_ok = _excel_ou_texto_para_datetime(dados.get("M")) is not None
@@ -392,7 +392,7 @@ def _ler_amostra_sem_mov(z, aba, strings, max_linhas=100):
 def _checar_cabecalhos_sem_mov(cab, arquivo, aba):
     a = cab.get("A", "")
     b = cab.get("B", "")
-    v = cab.get("V", "")
+    v = cab.get("U", "")
     n = cab.get("N", "")
     # N e coluna criada pelo usuario: pode ter cabecalho livre.
     if (
@@ -401,7 +401,7 @@ def _checar_cabecalhos_sem_mov(cab, arquivo, aba):
     ):
         raise ValueError(
             f"{arquivo}: {aba} nao corresponde ao layout SEM MOV corrigido. "
-            f"Esperado A=Data, B=Numero da Remessa, V=Unidade Responsavel; "
+            f"Esperado A=Data, B=Numero da Remessa, U=Unidade Responsavel; "
             f"encontrado A={a!r}, B={b!r}, V={v!r}. "
             "NUNCA usar I/J ou C como alternativa."
         )
@@ -412,7 +412,7 @@ def _checar_cabecalhos_sem_mov(cab, arquivo, aba):
 
 
 def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
-    """Escolhe aba de detalhe com A/B/K/M/N/V; nunca usa C/I/J/O."""
+    """Escolhe aba de detalhe com A/B/K/M/N/U; nunca usa C/I/J/O."""
     candidatos = []
     erros = []
     with zipfile.ZipFile(path) as z:
@@ -428,8 +428,8 @@ def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
                 candidatos.append((completas, z.getinfo(aba).file_size, aba))
     if not candidatos:
         raise ValueError(
-            f"{path.name}: nao encontrei aba com layout A/B/K/M/N/V. "
-            "Verifique se N e V existem e se a coluna V se chama Unidade Responsavel. "
+            f"{path.name}: nao encontrei aba com layout A/B/K/M/N/U. "
+            "Verifique se N e V existem e se a coluna U se chama Unidade Responsavel. "
             + " | ".join(erros[:3])
         )
     _, _, aba = max(candidatos)
@@ -437,7 +437,7 @@ def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
 
 
 def resolver_unidade_sem_mov(valor, gestao):
-    """PROCV estrito por codigo ou nome da Unidade Responsavel (coluna V).
+    """PROCV estrito por codigo ou nome da Unidade Responsavel (coluna U).
 
     Codigo/nome inexistente ou ambiguo nao recebe S/C inventado.
     Nunca se utiliza codigo/nome da base mais recente (I/J).
@@ -457,7 +457,7 @@ def resolver_unidade_sem_mov(valor, gestao):
         cod = next(iter(encontrados))
         return cod, texto(gestao[cod].get("base_nome_gestao")) or raw
     if len(encontrados) > 1:
-        raise ValueError(f"Unidade Responsavel ambigua na coluna V: {raw!r}")
+        raise ValueError(f"Unidade Responsavel ambigua na coluna U: {raw!r}")
 
     # Outra forma do JMS: somente nome da unidade, sem codigo numerico.
     nome = normalizar(raw)
@@ -474,7 +474,7 @@ def resolver_unidade_sem_mov(valor, gestao):
             "Corrija a gestao para evitar atribuir ao S/C errado."
         )
     # Fora da Gestao: nao infere responsabilidade a partir de I/J.
-    # O valor original V fica no nome para auditoria.
+    # O valor original U fica no nome para auditoria.
     return "", raw
 
 
@@ -1031,14 +1031,14 @@ def detectar_indicador(path: Path) -> str:
 
 
 def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iterator[dict]:
-    """A/B/K/M/N/V: remessa B vale uma unidade, base/gestor somente pela V.
+    """A/B/K/M/N/U: remessa B vale uma unidade, base/gestor somente pela U.
 
     - A: data operacional do snapshot
     - B: remessa, nunca quantidade da coluna C
     - K: tipo da ultima operacao
     - M: data da ultima movimentacao, usada para conferir N
     - N: dias sem movimento, fonte prioritaria do aging
-    - V: unidade responsavel, PROCV na Gestao Orlean
+    - U: unidade responsavel, PROCV na Gestao Orlean
     """
     unidades_cache = {}
     for r in iter_sem_mov_layout(path, data_ref):
@@ -1265,12 +1265,12 @@ def verificar_layout_sem_mov_atual(path: Path) -> tuple[bool, str]:
         and mapa.get("motivo_1") == "K"
         and mapa.get("ultima_movimentacao") == "M"
         and mapa.get("aging_label") == "N"
-        and mapa.get("unidade_responsavel") == "V"
+        and mapa.get("unidade_responsavel") == "U"
     )
     return esperado, (
         f"aba={sheet} | A=Data | B=Numero Remessa | K=Ultima Operacao "
         "| M=Data Ultima Movimentacao | N=Dias Sem Mov "
-        "| V=Unidade Responsavel (Gestao Orlean)"
+        "| U=Unidade Responsavel (Gestao Orlean)"
     )
 
 
