@@ -1,0 +1,446 @@
+# -*- coding: utf-8 -*-
+r"""Importacao NOVA, incremental e isolada de 10 Sem Mov + 10 Retidos.
+
+- Planejamento (sem reler planilhas, sem conectar ao banco):
+    python importar_reconstrucao.py --entrada dados --inicio-retidos 2026-11-23
+- Aplicacao (uma leitura operacional de cada XLSX, sem nova auditoria):
+    python importar_reconstrucao.py --entrada dados --inicio-retidos 2026-11-23 --aplicar --confirmar-ordem-retidos
+- Posteriormente, apenas novos arquivos:
+    python importar_reconstrucao.py --entrada dados --filtro "" --novos --inicio-retidos 2026-11-23 --aplicar --confirmar-ordem-retidos
+
+Nao usa ZIPs, public.sem_mov_retidos_detalhe, jt_outlet ou endpoints Render.
+Snapshots RETIDOS: os nomes possuem a DATA DE EXPORTACAO, nao a do
+relatorio; a associacao sequencial sugerida EXIGE confirmacao explicita.
+Se as datas nao seguirem a ordem dos nomes, NAO use --confirmar-ordem-retidos.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from datetime import date, timedelta
+import getpass
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import zipfile
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from auditar_fontes_novas import (
+    compart_strings, eh_cabecalho, fmt_date, linhas_xlsx, tipo,
+)
+
+ROOT = Path(__file__).resolve().parent
+SQL_FILE = ROOT / "sql" / "estrutura_reconstrucao_v1.sql"
+AUDIT = ROOT / "dados" / "auditoria_do_zero" / "cabecalhos_e_auditoria.json"
+
+COLUNAS = {
+    "sem_mov": (
+        "data", "remessa", "base_codigo", "base_nome",
+        "unidade_responsavel", "ultima_operacao", "ultima_movimentacao",
+        "aging_dias", "aging_origem", "arquivo_origem", "aba_origem",
+        "linha_origem", "dados_originais",
+    ),
+    "retidos": (
+        "data", "remessa", "base_codigo", "base_nome",
+        "prevista_entrega", "atraso_dias", "motivo_nivel_1",
+        "motivo_nivel_2", "arquivo_origem", "aba_origem",
+        "linha_origem", "dados_originais",
+    ),
+}
+REGEX_CODIGO = re.compile(r"(?<!\d)\d{5,8}(?!\d)")
+REGEX_DIAS = re.compile(r"(?<!\d)(\d+)(?:[.,]0+)?\s*(?:dias?|days?|天)?", re.I)
+
+
+def somente_xlsx(entrada, filtro, estrito=True):
+    """Somente as duas subpastas, sem ZIPs nem arquivos de outro indicador."""
+    selecionados = {}
+    for subpasta in ("sem_mov", "retidos"):
+        pasta = entrada / subpasta
+        if not pasta.is_dir():
+            raise RuntimeError(f"Pasta obrigatoria nao encontrada: {pasta}")
+        arquivos = sorted(
+            (
+                path for path in pasta.glob("*.xlsx")
+                if path.is_file() and not path.name.startswith("~$")
+                and tipo(path.name) == subpasta
+                and (not filtro or filtro in path.name)
+            ),
+            key=lambda p: p.name.casefold(),
+        )
+        if estrito and len(arquivos) != 10:
+            raise RuntimeError(
+                f"{subpasta}: esperados 10 XLSX, encontrados {len(arquivos)}. "
+                "ZIPs sao ignorados. Para futuras cargas use --novos."
+            )
+        selecionados[subpasta] = arquivos
+    return selecionados
+
+
+def ler_contagens_auditoria():
+    """Aproveita o JSON ja gerado; NAO relê XLSX nem reaudita arquivos."""
+    if not AUDIT.is_file():
+        return {}
+    try:
+        dados = json.loads(AUDIT.read_text(encoding="utf-8-sig"))
+        out = {}
+        for item in dados.get("arquivos", []):
+            nome = str(item.get("arquivo", "")).replace("\\", "/")
+            # Ignora entradas de ZIP: usa apenas a fonte XLSX individual.
+            if " :: " in nome or not nome.endswith(".xlsx"):
+                continue
+            if nome.startswith("sem_mov/") or nome.startswith("retidos/"):
+                out[nome] = {
+                    "linhas": int(item.get("linhas", 0)),
+                    "datas_A": item.get("datas_A", {}),
+                }
+        return out
+    except (OSError, ValueError, TypeError) as exc:
+        print(f"AVISO: JSON da auditoria nao aproveitavel: {exc}", flush=True)
+        return {}
+
+
+def plano(entrada, grupos, inicio, audit, mostrar=True):
+    """Datas propostas para Retidos = ordenacao dos NOMES, nunca timestamp."""
+    limite = inicio + timedelta(days=9)
+    mapeamento = {}
+    for ind, arquivos in grupos.items():
+        for i, path in enumerate(arquivos):
+            relativo = str(path.relative_to(entrada)).replace("\\", "/")
+            info = audit.get(relativo, {})
+            data_proposta = inicio + timedelta(days=i) if ind == "retidos" else None
+            mapeamento[(ind, path.name)] = data_proposta
+            if mostrar:
+                print(
+                    f"  {ind.upper():8s} | {path.name} | "
+                    f"data_proposta={data_proposta or '(A de cada linha)'} | "
+                    f"linhas_auditadas={info.get('linhas', 'nao disponivel')}",
+                    flush=True,
+                )
+                if ind == "sem_mov" and info.get("datas_A"):
+                    datas = info["datas_A"]
+                    print(f"    Datas presentes na coluna A (auditoria anterior): {datas}")
+    if mostrar:
+        print(f"PERIODO ADMITIDO SEM MOV: {inicio} ate {limite}.")
+        print(f"RETIDOS: ordem proposta {inicio} ate {limite}; confirmar pelo JMS.")
+        print("ARQUIVOS ZIP E RELATORIO OUTLET: NAO selecionados.")
+    return mapeamento
+
+
+def normalizar_numero(valor):
+    txt = str(valor or "").strip()
+    return txt[:-2] if re.fullmatch(r"\d+\.0", txt) else txt
+
+
+def envelhecimento(v):
+    s = str(v or "").strip()
+    if not s:
+        return None
+    f = re.fullmatch(r"\d+(?:[.,]0+)?", s)
+    if f:
+        return int(float(s.replace(",", ".")))
+    m = re.search(r"exceed(?:ed)?\s*(\d+)\s*day", s, flags=re.I)
+    if m:
+        return int(m.group(1)) + 1
+    m = re.search(r"(?:acima|mais|maior|over|above|超过|超)\s*(?:de|than)?\s*(\d+)", s, re.I)
+    if m:
+        return int(m.group(1)) + 1
+    m = REGEX_DIAS.search(s)
+    if m:
+        return int(m.group(1))
+    return None
+
+
+def data_iso(v):
+    s = fmt_date(v)
+    return date.fromisoformat(s) if s else None
+
+
+def fonte_xlsx(path, ind):
+    """Yield detalhado por worksheet de todas as linhas, streaming XML."""
+    encontrou = False
+    with zipfile.ZipFile(path) as z:
+        strings = compart_strings(z)
+        abas = sorted(
+            x for x in z.namelist()
+            if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", x)
+        )
+        for aba in abas:
+            header = None
+            for numero, row in linhas_xlsx(z, aba, strings):
+                if header is None:
+                    if numero > 20:
+                        break
+                    if eh_cabecalho(ind, row):
+                        header = row
+                        encontrou = True
+                        if ind == "sem_mov":
+                            if not {"K", "M", "U"}.issubset(header):
+                                raise ValueError(
+                                    f"{path.name}/{aba}: faltam K/M/U no cabecalho"
+                                )
+                        else:
+                            if not {"N", "U", "V"}.issubset(header):
+                                raise ValueError(
+                                    f"{path.name}/{aba}: faltam N/U/V no cabecalho"
+                                )
+                    continue
+                if any(str(v or "").strip() for v in row.values()):
+                    yield aba, numero, row
+    if not encontrou:
+        raise ValueError(f"Nenhuma aba valida de {ind} em {path.name}")
+
+
+def montar_registro(ind, row, aba, numero, arquivo, inicio, dia_retidos):
+    bruto = {k: str(v) for k, v in row.items() if v is not None and str(v).strip()}
+    if ind == "sem_mov":
+        dia = data_iso(row.get("A"))
+        if dia is None:
+            raise ValueError(
+                f"{arquivo}:{aba}:{numero}: data operacional A invalida: {row.get('A')!r}"
+            )
+        if not inicio <= dia <= inicio + timedelta(days=9):
+            raise ValueError(f"{arquivo}:{numero}: data A {dia} fora da faixa")
+        remessa = normalizar_numero(row.get("B"))
+        unidade = str(row.get("U") or "").strip()
+        m = REGEX_CODIGO.search(unidade)
+        codigo = m.group(0) if m else None
+        ultima = data_iso(row.get("M"))
+        if ultima and ultima > dia:
+            raise ValueError(
+                f"{arquivo}:{numero}: ultima movimentacao M posterior a A"
+            )
+        n = envelhecimento(row.get("N"))
+        origem = "N"
+        if n is None and ultima:
+            n = max(0, (dia - ultima).days)
+            origem = "A-M (N ausente)"
+        if n is None:
+            origem = "sem aging validado"
+        if n is not None and (n < 0 or n > 3650):
+            raise ValueError(f"{arquivo}:{numero}: aging suspeito: {n}")
+        return (
+            dia, remessa, codigo, unidade or None, unidade or None,
+            str(row.get("K") or "").strip() or None, ultima, n, origem,
+            arquivo, aba, numero, Jsonb(bruto),
+        ), n is None
+
+    if dia_retidos is None:
+        raise ValueError("Retidos exige data operacional explicitamente confirmada")
+    remessa = normalizar_numero(row.get("A"))
+    prevista = data_iso(row.get("N"))
+    if prevista is None:
+        raise ValueError(
+            f"{arquivo}:{aba}:{numero}: data prevista N invalida "
+            f"para remessa {remessa}"
+        )
+    atraso = max(0, (dia_retidos - prevista).days)
+    if atraso > 3650:
+        raise ValueError(f"{arquivo}:{numero}: atraso suspeito: {atraso}")
+    return (
+        dia_retidos, remessa,
+        normalizar_numero(row.get("D")) or None,
+        str(row.get("C") or "").strip() or None,
+        prevista, atraso,
+        str(row.get("U") or "").strip() or None,
+        str(row.get("V") or "").strip() or None,
+        arquivo, aba, numero, Jsonb(bruto),
+    ), False
+
+
+def conectar():
+    host = os.getenv("JT_DB_HOST", "192.168.56.10")
+    port = int(os.getenv("JT_DB_PORT", "5432"))
+    db = os.getenv("JT_DB_NAME", "jt_indicadores")
+    user = os.getenv("JT_DB_USER", "jt_app")
+    senha = os.getenv("JT_DB_PASSWORD") or getpass.getpass(
+        f"Senha PostgreSQL de {user}@{host}/{db}: "
+    )
+    return psycopg.connect(
+        host=host, port=port, dbname=db, user=user, password=senha,
+        connect_timeout=12, autocommit=True, options="-c statement_timeout=0",
+    )
+
+
+def garantir_schema(conn):
+    if not SQL_FILE.is_file():
+        raise RuntimeError(f"SQL da estrutura nao encontrado: {SQL_FILE}")
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute("SELECT current_database()")
+            if cur.fetchone()[0] != "jt_indicadores":
+                raise RuntimeError("Banco diferente de jt_indicadores. Bloqueado.")
+            cur.execute(SQL_FILE.read_text(encoding="utf-8"))
+    print("ESTRUTURA jt_reconstrucao pronta; legado public.* preservado.")
+
+
+def consultar_carga(conn, indicador, arquivo):
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT tamanho_bytes, modificado_ns, linhas_lidas, linhas_importadas "
+            "FROM jt_reconstrucao.cargas WHERE indicador=%s AND arquivo=%s",
+            (indicador, arquivo),
+        )
+        return cur.fetchone()
+
+
+def importar_arquivo(conn, ind, arquivo, entrada, inicio, dia_retidos, audit):
+    nome = arquivo.name
+    st = arquivo.stat()
+    anterior = consultar_carga(conn, ind, nome)
+    if anterior:
+        if (int(anterior[0]), int(anterior[1])) == (st.st_size, st.st_mtime_ns):
+            print(f"JA IMPORTADO - IGNORANDO: {ind}/{nome}")
+            return "ignorado"
+        raise RuntimeError(
+            f"Arquivo {nome} mudou de tamanho/data desde a carga anterior. "
+            "Reimportacao bloqueada para nao misturar snapshots."
+        )
+
+    cols = COLUNAS[ind]
+    colunas = ", ".join(cols)
+    tabela = f"jt_reconstrucao.{ind}"
+    origem = str(arquivo.relative_to(entrada)).replace("\\", "/")
+    esperados = audit.get(origem, {}).get("linhas", 0)
+    lidos = 0
+    sem_aging = 0
+
+    # Cada XLSX tem transacao propria; na falha, tudo do arquivo volta atras.
+    with conn.transaction():
+        with conn.cursor() as cur:
+            cur.execute(
+                f"CREATE TEMP TABLE stg_jtr (LIKE {tabela} INCLUDING DEFAULTS) "
+                "ON COMMIT DROP"
+            )
+            with cur.copy(
+                f"COPY stg_jtr ({colunas}) FROM STDIN"
+            ) as copy:
+                for aba, numero, row in fonte_xlsx(arquivo, ind):
+                    valor, sem_age = montar_registro(
+                        ind, row, aba, numero, nome, inicio, dia_retidos
+                    )
+                    if not valor[1] or len(valor[1]) < 8:
+                        raise ValueError(
+                            f"{nome}:{aba}:{numero}: remessa invalida {valor[1]!r}"
+                        )
+                    copy.write_row(valor)
+                    lidos += 1
+                    sem_aging += bool(sem_age)
+                    if lidos % 100000 == 0:
+                        print(
+                            f"  {ind}/{nome}: {lidos:,} linhas em staging...",
+                            flush=True,
+                        )
+            if lidos == 0:
+                raise ValueError(f"{nome}: arquivo sem remessas")
+            if esperados and lidos != esperados:
+                raise ValueError(
+                    f"{nome}: {lidos:,} linhas lidas, mas auditoria anterior "
+                    f"registrou {esperados:,}. Carga cancelada."
+                )
+            if sem_aging / lidos > 0.01:
+                raise ValueError(
+                    f"{nome}: {sem_aging:,} linhas sem aging ({sem_aging/lidos:.2%}). "
+                    "Mais de 1%: revisar N/M antes da carga."
+                )
+            cur.execute(
+                f"INSERT INTO {tabela} ({colunas}) "
+                f"SELECT DISTINCT ON (data, remessa) {colunas} FROM stg_jtr "
+                "ORDER BY data, remessa, linha_origem DESC "
+                "ON CONFLICT (data, remessa) DO NOTHING"
+            )
+            novos = cur.rowcount
+            cur.execute(
+                "INSERT INTO jt_reconstrucao.cargas "
+                "(indicador,arquivo,tamanho_bytes,modificado_ns,"
+                "linhas_lidas,linhas_importadas,sem_aging) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                (ind, nome, st.st_size, st.st_mtime_ns, lidos, novos, sem_aging),
+            )
+    print(
+        f"CONFIRMADO {ind}/{nome}: {lidos:,} linhas de origem, "
+        f"{novos:,} registros novos, {sem_aging:,} sem aging; COMMIT.",
+        flush=True,
+    )
+    return "importado"
+
+
+def resumo_final(conn):
+    with conn.cursor() as cur:
+        for ind in ("sem_mov", "retidos"):
+            cur.execute(
+                f"SELECT COUNT(*)::bigint, COUNT(DISTINCT remessa)::bigint, "
+                f"MIN(data), MAX(data) FROM jt_reconstrucao.{ind}"
+            )
+            linhas, unicos, primeira, ultima = cur.fetchone()
+            print(
+                f"{ind.upper()}: {linhas:,} snapshots (data+remessa) | "
+                f"{unicos:,} remessas globais distintas | "
+                f"{primeira} a {ultima}"
+            )
+        cur.execute(
+            "SELECT indicador, COUNT(*)::int FROM jt_reconstrucao.cargas "
+            "GROUP BY indicador ORDER BY indicador"
+        )
+        print("CONTROLE DE ARQUIVOS:", dict(cur.fetchall()))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--entrada", default=str(ROOT / "dados"))
+    ap.add_argument("--filtro", default="20261203",
+                    help="Texto no nome XLSX. Use --filtro '' com --novos.")
+    ap.add_argument("--inicio-retidos", default="2026-11-23")
+    ap.add_argument("--aplicar", action="store_true",
+                    help="Cria colunas e importa dados APENAS no schema jt_reconstrucao.")
+    ap.add_argument("--confirmar-ordem-retidos", action="store_true",
+                    help="Confirma mapeamento sequencial de Retidos por nome do XLSX.")
+    ap.add_argument("--novos", action="store_true",
+                    help="Permite mais/menos de 10 fontes por indicador.")
+    args = ap.parse_args()
+
+    entrada = Path(os.path.expanduser(os.path.expandvars(args.entrada))).resolve()
+    inicio = date.fromisoformat(args.inicio_retidos)
+    selecionados = somente_xlsx(entrada, args.filtro, estrito=not args.novos)
+    print(
+        f"FONTES: {len(selecionados['sem_mov'])} Sem Mov + "
+        f"{len(selecionados['retidos'])} Retidos, apenas XLSX soltos.",
+        flush=True,
+    )
+    audit = ler_contagens_auditoria()
+    datas = plano(entrada, selecionados, inicio, audit)
+    if not args.aplicar:
+        print("PLANEJAMENTO CONCLUIDO. Nenhuma planilha foi relida.")
+        print("Nenhuma conexao ao PostgreSQL. Use --aplicar para importar.")
+        return
+
+    if selecionados["retidos"] and not args.confirmar_ordem_retidos:
+        raise RuntimeError(
+            "Datas operacionais de Retidos NAO estao no nome do XLSX. "
+            "Confira a lista e execute --confirmar-ordem-retidos apenas "
+            "se a sequencia corresponder realmente a cada dia."
+        )
+
+    with conectar() as conn:
+        garantir_schema(conn)
+        for ind in ("sem_mov", "retidos"):
+            for path in selecionados[ind]:
+                print(f"INICIANDO {ind}/{path.name}", flush=True)
+                importar_arquivo(
+                    conn, ind, path, entrada, inicio,
+                    datas[(ind, path.name)], audit,
+                )
+        resumo_final(conn)
+    print("RECONSTRUCAO INCREMENTAL FINALIZADA NO SCHEMA NOVO.")
+    print("A DASHBOARD LEGADA E O OUTLET NAO FORAM ALTERADOS.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (Exception, KeyboardInterrupt) as exc:
+        print(f"ERRO: {exc}", file=sys.stderr, flush=True)
+        sys.exit(1)
