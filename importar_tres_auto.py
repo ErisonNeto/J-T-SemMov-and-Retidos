@@ -382,6 +382,12 @@ def main() -> None:
                     f"| {sem_gestao:,} sem Gestao",
                     flush=True,
                 )
+                if tipo == "sem_mov" and sem_gestao == linhas:
+                    raise RuntimeError(
+                        f"Sem Mov {dia}: NENHUMA remessa foi vinculada a "
+                        "gestao pela Unidade Responsavel V. "
+                        "Corrija o PROCV/gestao antes de importar."
+                    )
                 if args.dry_run:
                     continue
 
