@@ -12,10 +12,10 @@
 | M | Data da ultima movimentacao: validacao e apoio ao calculo de N |
 | N | Dias sem movimentacao: aging numerico oficial |
 | O | Aging antigo nao utilizado |
-| V | Unidade responsavel: PROCV pela gestao (codigo ou nome exato) |
+| U | Unidade responsavel: PROCV pela gestao (codigo ou nome exato) |
 
 O S/C e atribuido pela Gestao publicada do Orlean. Uma unidade
-V nao reconhecida nao pode receber S/C com base em I/J.
+U nao reconhecida nao pode receber S/C com base em I/J.
 Retidos e Outlet nao foram alterados.
 
 O campo pedidos mantido no PostgreSQL para compatibilidade vale 1 por
@@ -34,15 +34,15 @@ Rodar na pasta SEM MOV - RETIDO:
     .\.venv\Scripts\python.exe -m unittest discover -s tests -p test_sem_mov_multiplas_abas.py -v
     .\.venv\Scripts\python.exe .\importar_tres_auto.py --dry-run
 
-O novo layout A/B/K/M/N/V precisa existir em todas as abas da fonte.
+O novo layout A/B/K/M/N/U precisa existir em todas as abas da fonte.
 Se necessario, cole N como valores no XLSX. Conferir a correspondencia
-da V com as bases da Gestao Orlean no dry-run.
+da U com as bases da Gestao Orlean no dry-run.
 
 ## Recarga historica: NAO fazer UPSERT sobre dados antigos
 
 Os dados antigos possuem C/I/J/O. Atualizar o codigo nao atualiza
 automaticamente o historico no banco. Como a chave UPSERT inclui
-base_codigo, misturar dados antigos I/J com V pode duplicar pedidos.
+base_codigo, misturar dados antigos I/J com U pode duplicar pedidos.
 
 SO EXECUTE A EXCLUSAO depois de confirmar que possui XLSX corrigido
 de TODOS os dias do periodo e que o dry-run passou.
@@ -66,6 +66,6 @@ checkpoint antigo ou registros existentes (evita mistura de layouts).
 
 O codigo foi revisado no GitHub, mas a planilha modificada do JMS
 ainda nao foi testada contra fonte real nem implantada no Render.
-Atribuicoes V nao encontradas na Gestao exigem correcao da dimensao.
+Atribuicoes U nao encontradas na Gestao exigem correcao da dimensao.
 M e validada pelo importador, mas nao e gravada em coluna autonoma
 na tabela de detalhes do banco atual. A data M segue no XLSX original.
