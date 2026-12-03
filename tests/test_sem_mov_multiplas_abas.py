@@ -1,4 +1,4 @@
-"""Regressao Sem Mov: layout A/B/K/M/N/V, sem usar C/I/J/O."""
+"""Regressao Sem Mov: layout A/B/K/M/N/U, sem usar C/I/J/O."""
 import tempfile
 import unittest
 import zipfile
@@ -24,7 +24,7 @@ def arquivo_falso(pasta, dias, repetir=False, v_cab="Unidade Responsável"):
         "C": "Pedidos", "I": "Código da base mais recente",
         "J": "Nome da base mais recente", "K": "Tipo da última operação",
         "M": "Data da última movimentação", "N": "Dias sem movimento",
-        "O": "Aging antigo", "V": v_cab,
+        "O": "Aging antigo", "U": v_cab,
     }
 
     def celula(letra, linha, valor, texto=False):
@@ -58,7 +58,7 @@ def arquivo_falso(pasta, dias, repetir=False, v_cab="Unidade Responsável"):
                     celula("M", r, dias_antes.isoformat(), texto=True),
                     celula("N", r, "5"), # aging escolhido
                     celula("O", r, "99"), # aging antigo incorreto
-                    celula("V", r, "961001"),
+                    celula("U", r, "961001"),
                 )
                 linhas.append(f'<row r="{r}">{"".join(dados)}</row>')
             xml = (
@@ -135,7 +135,7 @@ class TestSemMovLayoutNovo(unittest.TestCase):
         with tempfile.TemporaryDirectory() as pasta:
             path = arquivo_falso(pasta, [date(2026,11,27)],
                                  v_cab="Código da base mais recente")
-            with self.assertRaisesRegex(ValueError, "layout A/B/K/M/N/V"):
+            with self.assertRaisesRegex(ValueError, "layout A/B/K/M/N/U"):
                 localizar_layout_sem_mov(path)
 
     def test_proc_nome_exato_e_nao_inferir_base_mais_recente(self):
