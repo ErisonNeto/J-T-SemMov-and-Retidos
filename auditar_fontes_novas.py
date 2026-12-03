@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 import tempfile
 import shutil
+import zlib
 
 TIPOS = {"monitoramento de movimentacao em tempo real": "sem_mov",
          "estatistica de itens retidos na base": "retidos"}
@@ -239,23 +240,50 @@ def auditar_arquivo(path, conn, nome_exibicao=None):
     return result
 
 
+def _crc32_arquivo(path):
+    """Compara XLSX descompactado ao CRC32 e tamanho guardados pelo ZIP."""
+    crc = 0
+    with path.open("rb") as stream:
+        while True:
+            bloco = stream.read(4 * 1024 * 1024)
+            if not bloco:
+                break
+            crc = zlib.crc32(bloco, crc)
+    return crc & 0xffffffff
+
+
 def encontrar_fontes(entrada, filtro, temp):
-    """XLSX soltos e XLSX dentro de ZIPs (sem extrair caminhos arbitrarios)."""
-    itens, vistos = [], set()
+    """XLSX originais + XLSX de ZIP, sem repetir copias byte a byte.
+
+    A chave de duplicidade usa basename, tamanho real e CRC32 do XLSX,
+    equivalente ao checksum registrado no diretorio central do ZIP.
+    Em caso de diferenca de conteudo, os dois arquivos sao conservados.
+    Sempre prioriza arquivos soltos frente as copias nos ZIPs.
+    """
+    itens, vistos, duplicados = [], {}, []
     fontes = sorted(
-        x for x in entrada.rglob("*")
-        if x.is_file() and not x.name.startswith("~$")
-        and x.suffix.lower() in (".xlsx", ".zip")
+        (x for x in entrada.rglob("*")
+         if x.is_file() and not x.name.startswith("~$")
+         and x.suffix.lower() in (".xlsx", ".zip")),
+        key=lambda x: str(x).casefold(),
     )
-    contador = 0
-    for origem in fontes:
-        if origem.suffix.lower() == ".xlsx":
-            if tipo(origem.name) and (not filtro or filtro in origem.name):
-                chave = ("xlsx", str(origem.resolve()))
-                if chave not in vistos:
-                    itens.append((origem, str(origem.relative_to(entrada))))
-                    vistos.add(chave)
+    soltos = [x for x in fontes if x.suffix.lower() == ".xlsx"]
+    arquivos_zip = [x for x in fontes if x.suffix.lower() == ".zip"]
+
+    for origem in soltos:
+        if not tipo(origem.name) or (filtro and filtro not in origem.name):
             continue
+        nome = origem.name.casefold()
+        chave = (nome, origem.stat().st_size, _crc32_arquivo(origem))
+        label = str(origem.relative_to(entrada))
+        if chave in vistos:
+            duplicados.append((label, vistos[chave]))
+            continue
+        itens.append((origem, label))
+        vistos[chave] = label
+
+    contador = 0
+    for origem in arquivos_zip:
         try:
             with zipfile.ZipFile(origem) as z:
                 for item in z.infolist():
@@ -263,21 +291,36 @@ def encontrar_fontes(entrada, filtro, temp):
                     if (item.is_dir() or not nome.lower().endswith(".xlsx")
                         or not tipo(nome) or (filtro and filtro not in nome)):
                         continue
+                    label = str(origem.relative_to(entrada)) + " :: " + item.filename
                     if item.file_size > 600 * 1024 * 1024:
-                        print("  IGNORADO >600 MiB:", origem.name, nome)
+                        print("  IGNORADO >600 MiB:", label, flush=True)
                         continue
-                    chave = ("zip", str(origem.resolve()), item.filename)
+                    chave = (nome.casefold(), item.file_size, item.CRC)
                     if chave in vistos:
+                        duplicados.append((label, vistos[chave]))
                         continue
                     contador += 1
                     destino = temp / f"zip_{contador:05d}.xlsx"
+                    # NUNCA usa item.filename como caminho de gravacao:
+                    # evita escrita fora da pasta temporaria (ZIP slip).
                     with z.open(item) as fonte, destino.open("wb") as gravar:
                         shutil.copyfileobj(fonte, gravar, length=1024 * 1024)
-                    label = str(origem.relative_to(entrada)) + " :: " + item.filename
+                    if destino.stat().st_size != item.file_size:
+                        raise ValueError(f"Tamanho diferente apos extrair: {label}")
                     itens.append((destino, label))
-                    vistos.add(chave)
+                    vistos[chave] = label
         except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
             print(f"  AVISO ZIP {origem.name}: {exc}", flush=True)
+
+    print(
+        f"FONTES UNICAS: {len(itens)} | COPIAS XLSX/ZIP IGNORADAS: "
+        f"{len(duplicados)}",
+        flush=True,
+    )
+    for copia, original in duplicados[:12]:
+        print(f"  DUPLICATA IGNORADA: {copia} (igual a {original})", flush=True)
+    if len(duplicados) > 12:
+        print(f"  ... e mais {len(duplicados)-12} copia(s)", flush=True)
     return itens
 
 
