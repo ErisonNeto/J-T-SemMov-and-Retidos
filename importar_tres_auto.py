@@ -38,6 +38,10 @@ RELATORIOS = DADOS / "relatorios_outlet"
 CONTROLE = DADOS / "controle_importacao_tres_fontes.json"
 TIPOS = ("sem_mov", "retidos", "outlet")
 SEM_MOV_LAYOUT_VERSION = "A_B_K_M_N_U_UNICO_20261203"
+RETIDOS_LAYOUT_VERSION = "A_C_D_N_U_V_ATRASO_UNICO_20261203"
+VERSOES = {"sem_mov": SEM_MOV_LAYOUT_VERSION, "retidos": RETIDOS_LAYOUT_VERSION}
+RECARREGAR = {"sem_mov": "preparar_recarga_sem_mov.py",
+              "retidos": "preparar_recarga_retidos.py"}
 
 
 def tipo_arquivo(path: Path) -> str | None:
@@ -346,22 +350,20 @@ def main() -> None:
                 path, hash_arquivo, _ = trio[tipo]
                 k = f"{dia}|{tipo}"
                 antigo = cargas.get(k)
-                if (
-                    tipo == "sem_mov" and antigo
-                    and antigo.get("layout_version") != SEM_MOV_LAYOUT_VERSION
-                ):
+                if antigo and antigo.get("layout_version") != VERSOES[tipo]:
+                    script = RECARREGAR[tipo]
                     if args.dry_run:
                         print(
-                            f"  ATENCAO {dia}: checkpoint Sem Mov do layout antigo; "
-                            "a validacao continua, mas a carga definitiva exige "
-                            "preparar_recarga_sem_mov.py --aplicar."
+                            f"  ATENCAO {tipo} {dia}: checkpoint do layout antigo; "
+                            f"validacao liberada, mas nao importar sem executar "
+                            f"{script} apos backup."
                         )
                         antigo = None
                     else:
                         raise RuntimeError(
-                            f"Sem Mov {dia} ainda tem checkpoint do layout antigo. "
-                            "Execute preparar_recarga_sem_mov.py para salvar backup, "
-                            "excluir SOMENTE Sem Mov e liberar o dia."
+                            f"{tipo} {dia}: checkpoint do layout antigo. "
+                            f"Execute {script} para fazer backup e excluir "
+                            "SOMENTE o indicador antes de reimportar."
                         )
                 if antigo and antigo.get("sha256") == hash_arquivo:
                     print(f"  {tipo}: ja concluido; nao sera reenviado.")
@@ -382,27 +384,24 @@ def main() -> None:
                     f"| {sem_gestao:,} sem Gestao",
                     flush=True,
                 )
-                if tipo == "sem_mov" and sem_gestao == linhas:
+                if sem_gestao == linhas:
                     raise RuntimeError(
-                        f"Sem Mov {dia}: NENHUMA remessa foi vinculada a "
-                        "gestao pela Unidade Responsavel U. "
-                        "Corrija o PROCV/gestao antes de importar."
+                        f"{tipo} {dia}: NENHUMA remessa vinculada a Gestao "
+                        "por base responsavel. Confira Sem Mov U ou Retidos C/D."
                     )
                 if args.dry_run:
                     continue
 
-                # Sem Mov: jamais fazer UPSERT sobre linhas antigas de I/J,
-                # pois os registros teriam novas chaves base_codigo (U).
-                # Um reenvio por cima misturaria ambas atribuicoes.
-                if tipo == "sem_mov":
-                    existentes = db_contagem(session, tipo, dia)
-                    if existentes:
-                        raise RuntimeError(
-                            f"Sem Mov {dia}: existem {existentes:,} registros "
-                            "no PostgreSQL. Nao sobrescrever com U: primeiro "
-                            "use preparar_recarga_sem_mov.py para backup e "
-                            "exclusao SOMENTE deste indicador."
-                        )
+                # Nunca misturar o layout novo com snapshots antigos:
+                # a chave UPSERT inclui base_codigo (podem mudar responsaveis),
+                # e a contagem antiga usava colunas de pedidos/aging incorretas.
+                existentes = db_contagem(session, tipo, dia)
+                if existentes:
+                    raise RuntimeError(
+                        f"{tipo} {dia}: {existentes:,} registros ja existentes "
+                        "no PostgreSQL. Primeiro execute "
+                        f"{RECARREGAR[tipo]} para backup/exclusao do indicador."
+                    )
                 linhas, pedidos, enviados, _ = core.processar_arquivo(
                     path, tipo, __import__("datetime").date.fromisoformat(dia),
                     gestao_import, session, False,
@@ -412,9 +411,9 @@ def main() -> None:
                     raise RuntimeError(
                         f"{tipo} {dia}: nenhum registro no PostgreSQL apos envio."
                     )
-                if tipo == "sem_mov" and no_banco != enviados:
+                if no_banco != enviados:
                     raise RuntimeError(
-                        f"Sem Mov {dia}: {enviados:,} remessas enviadas, mas "
+                        f"{tipo} {dia}: {enviados:,} remessas enviadas, mas "
                         f"{no_banco:,} registros no banco. Checkpoint nao sera "
                         "concluido; auditar antes de prosseguir."
                     )
@@ -423,8 +422,7 @@ def main() -> None:
                     "registros_processados": linhas, "pedidos": pedidos,
                     "upserts_enviados": enviados, "registros_banco": no_banco,
                     "concluido_em": datetime.now().isoformat(timespec="seconds"),
-                    **({"layout_version": SEM_MOV_LAYOUT_VERSION}
-                       if tipo == "sem_mov" else {}),
+                    "layout_version": VERSOES[tipo],
                 }
                 gravar_controle(controle)
                 print(
