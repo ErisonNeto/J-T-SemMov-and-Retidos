@@ -327,7 +327,7 @@ def dashboard(
                     'percentual': None, 'pedidos': None,
                     'meta_percentual': METAS_PERCENTUAIS['retidos_sla_vencido'],
         'minimo_percentual': MINIMOS_PERCENTUAIS['retidos_sla_vencido'],
-                    'dentro_meta': None, 'status': 'aguardando_data_de_vencimento',
+                    'dentro_meta': None, 'status': 'aguardando_confirmacao_do_prazo_sla_formal',
                 },
                 'aviso': 'Sem periodo disponivel',
             },
