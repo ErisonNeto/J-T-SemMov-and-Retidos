@@ -161,7 +161,7 @@ def montar_banco(conn):
 
 def auditar_arquivo(path, conn, nome_exibicao=None):
     nome_exibicao = nome_exibicao or path.name
-    tipo_ = tipo(nome_exibicao.split(' :: ')[-1])
+    tipo_ = tipo(Path(nome_exibicao.split(' :: ')[-1]).name)
     result = {
         "indicador": tipo_, "arquivo": nome_exibicao,
         "tamanho_mb": round(path.stat().st_size / (1024 * 1024), 2),
