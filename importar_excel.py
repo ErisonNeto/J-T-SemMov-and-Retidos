@@ -1158,38 +1158,58 @@ def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iter
 
 
 def retidos_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iterator[dict]:
+    """RETIDOS: remessa A vale um pacote, D/C definem base, N define atraso.
+
+    NAO usa B=Pedidos nem X=Tempo de retencao. Aging e o numero
+    de dias APOS a Data Prevista de Entrega N no snapshot data_ref.
+    A data N posterior a data_ref representa atraso zero.
+    """
+    indice_nomes = _indice_nomes_gestao(gestao)
     for r in iter_retidos_layout(path):
-        aging_label = texto(r.get("aging_label"))
-        aging = aging_retidos(aging_label)
-        if aging is None:
-            # Alguns layouts também trazem o número de dias separado.
-            try:
-                aging = int(float(texto(r.get("aging_dias"))))
-            except (ValueError, TypeError):
-                continue
-
-        codigo = norm_codigo(r.get("base_codigo"))
+        remessa = texto(r.get("remessa"))
+        if len(remessa) < 8 or not any(ch.isdigit() for ch in remessa):
+            raise ValueError(
+                f"{path.name}: remessa A invalida: {remessa!r}."
+            )
+        prevista = _data_prevista_retidos(r.get("data_prevista_entrega"))
+        if prevista is None:
+            raise ValueError(
+                f"{path.name}: remessa {remessa} sem Data Prevista valida "
+                f"na coluna N: {r.get('data_prevista_entrega')!r}."
+            )
+        aging = max(0, (data_ref - prevista).days)
+        if aging > 3650:
+            raise ValueError(
+                f"{path.name}: dias apos prazo suspeitos para {remessa}: {aging}."
+            )
+        codigo, nome = resolver_base_retidos(
+            r.get("base_codigo"), r.get("base_nome"),
+            gestao, indice_nomes,
+        )
         g = gestao.get(codigo, {})
-        pedidos = num_pedidos(r.get("pedidos"))
-        motivo = texto(r.get("motivo_2")) or texto(r.get("motivo_1"))
-        sc_fonte = texto(r.get("coordenador_fonte"))
-
+        p1 = texto(r.get("motivo_1"))
+        p2 = texto(r.get("motivo_2"))
+        motivo = " | ".join(
+            x for x in (
+                f"Nivel 1: {p1}" if p1 else "",
+                f"Nivel 2: {p2}" if p2 else "",
+            ) if x
+        )
         yield {
             "indicador": "retidos",
             "data": data_ref.isoformat(),
-            "remessa": texto(r.get("remessa")),
-            "pedidos": pedidos,
+            "remessa": remessa,
+            "pedidos": 1, # Contagem da remessa A, nunca da coluna B
             "base_codigo": codigo,
-            "base_nome": texto(r.get("base_nome")) or g.get("base_nome_gestao", ""),
-            "aging_label": aging_label or f"{aging} dias",
+            "base_nome": nome,
+            "aging_label": f"{aging} dias apos prazo (prevista {prevista.isoformat()})",
             "aging_valor": aging,
-            # Retido exatamente 3 dias não é "acima de 3"; começa em 4 dias.
-            "acima_3": 1 if aging > 3 else 0,
-            "acima_10": 1 if aging > 10 else 0,
+            "acima_3": int(aging >= 4),
+            "acima_10": int(aging > 10),
             "uf": g.get("uf", ""),
             "rm": g.get("rm", ""),
-            "sc": g.get("sc", "") or sc_fonte,
-            "regional": g.get("regional", "") or texto(r.get("regional_fonte")),
+            "sc": g.get("sc", ""),  # S/C somente da Gestao do Orlean
+            "regional": g.get("regional", ""),
             "motivo": motivo,
             "arquivo": path.name,
         }
@@ -1338,7 +1358,7 @@ def processar_arquivo(
     )
 
     lote: dict[str, dict] = {}
-    vistos_sem_mov: dict[str, tuple[str, int]] = {}
+    vistos_por_indicador: dict[str, tuple[str, int]] = {}
     linhas = pedidos = enviados = sem_gestao = 0
     proximo_progresso = 10000
 
@@ -1381,19 +1401,19 @@ def processar_arquivo(
                 )
 
     for rec in chain(amostra, gerador):
-        if indicador == "sem_mov":
+        if indicador in ("sem_mov", "retidos"):
             numero = texto(rec["remessa"])
             identidade = (norm_codigo(rec.get("base_codigo")), int(rec["aging_valor"]))
-            anterior = vistos_sem_mov.get(numero)
+            anterior = vistos_por_indicador.get(numero)
             if anterior is not None:
                 if anterior != identidade:
                     raise ValueError(
                         f"{path.name}: remessa {numero} repetida no mesmo dia "
-                        "com unidade responsavel ou aging diferente. "
-                        "Nao atribuir automaticamente a duas bases."
+                        "com base responsavel ou dias de aging diferentes. "
+                        "Nao atribuir a duas bases."
                     )
                 continue
-            vistos_sem_mov[numero] = identidade
+            vistos_por_indicador[numero] = identidade
         chave = registro_chave(rec)
         if chave not in lote:
             linhas += 1
