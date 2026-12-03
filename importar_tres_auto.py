@@ -37,6 +37,7 @@ RET_DIR = DADOS / "retidos"
 RELATORIOS = DADOS / "relatorios_outlet"
 CONTROLE = DADOS / "controle_importacao_tres_fontes.json"
 TIPOS = ("sem_mov", "retidos", "outlet")
+SEM_MOV_LAYOUT_VERSION = "A_B_K_M_N_V_UNICO_20261203"
 
 
 def tipo_arquivo(path: Path) -> str | None:
@@ -345,6 +346,23 @@ def main() -> None:
                 path, hash_arquivo, _ = trio[tipo]
                 k = f"{dia}|{tipo}"
                 antigo = cargas.get(k)
+                if (
+                    tipo == "sem_mov" and antigo
+                    and antigo.get("layout_version") != SEM_MOV_LAYOUT_VERSION
+                ):
+                    if args.dry_run:
+                        print(
+                            f"  ATENCAO {dia}: checkpoint Sem Mov do layout antigo; "
+                            "a validacao continua, mas a carga definitiva exige "
+                            "preparar_recarga_sem_mov.py --aplicar."
+                        )
+                        antigo = None
+                    else:
+                        raise RuntimeError(
+                            f"Sem Mov {dia} ainda tem checkpoint do layout antigo. "
+                            "Execute preparar_recarga_sem_mov.py para salvar backup, "
+                            "excluir SOMENTE Sem Mov e liberar o dia."
+                        )
                 if antigo and antigo.get("sha256") == hash_arquivo:
                     print(f"  {tipo}: ja concluido; nao sera reenviado.")
                     continue
@@ -367,8 +385,18 @@ def main() -> None:
                 if args.dry_run:
                     continue
 
-                # Upsert idempotente; checkpoint somente apos a verificacao
-                # de registros no banco.
+                # Sem Mov: jamais fazer UPSERT sobre linhas antigas de I/J,
+                # pois os registros teriam novas chaves base_codigo (V).
+                # Um reenvio por cima misturaria ambas atribuicoes.
+                if tipo == "sem_mov":
+                    existentes = db_contagem(session, tipo, dia)
+                    if existentes:
+                        raise RuntimeError(
+                            f"Sem Mov {dia}: existem {existentes:,} registros "
+                            "no PostgreSQL. Nao sobrescrever com V: primeiro "
+                            "use preparar_recarga_sem_mov.py para backup e "
+                            "exclusao SOMENTE deste indicador."
+                        )
                 linhas, pedidos, enviados, _ = core.processar_arquivo(
                     path, tipo, __import__("datetime").date.fromisoformat(dia),
                     gestao_import, session, False,
@@ -378,11 +406,19 @@ def main() -> None:
                     raise RuntimeError(
                         f"{tipo} {dia}: nenhum registro no PostgreSQL apos envio."
                     )
+                if tipo == "sem_mov" and no_banco != enviados:
+                    raise RuntimeError(
+                        f"Sem Mov {dia}: {enviados:,} remessas enviadas, mas "
+                        f"{no_banco:,} registros no banco. Checkpoint nao sera "
+                        "concluido; auditar antes de prosseguir."
+                    )
                 cargas[k] = {
                     "sha256": hash_arquivo, "arquivo": path.name,
                     "registros_processados": linhas, "pedidos": pedidos,
                     "upserts_enviados": enviados, "registros_banco": no_banco,
                     "concluido_em": datetime.now().isoformat(timespec="seconds"),
+                    **({"layout_version": SEM_MOV_LAYOUT_VERSION}
+                       if tipo == "sem_mov" else {}),
                 }
                 gravar_controle(controle)
                 print(
