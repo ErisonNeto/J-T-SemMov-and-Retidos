@@ -392,17 +392,17 @@ def _ler_amostra_sem_mov(z, aba, strings, max_linhas=100):
 def _checar_cabecalhos_sem_mov(cab, arquivo, aba):
     a = cab.get("A", "")
     b = cab.get("B", "")
-    v = cab.get("U", "")
+    u = cab.get("U", "")
     n = cab.get("N", "")
     # N e coluna criada pelo usuario: pode ter cabecalho livre.
     if (
         "data" not in a or "remessa" not in b
-        or not ("respons" in v and ("unid" in v or "base" in v))
+        or not ("respons" in u and ("unid" in u or "base" in u))
     ):
         raise ValueError(
             f"{arquivo}: {aba} nao corresponde ao layout SEM MOV corrigido. "
             f"Esperado A=Data, B=Numero da Remessa, U=Unidade Responsavel; "
-            f"encontrado A={a!r}, B={b!r}, V={v!r}. "
+            f"encontrado A={a!r}, B={b!r}, U={u!r}. "
             "NUNCA usar I/J ou C como alternativa."
         )
     if n and not any(x in n for x in ("dia", "aging", "sem mov", "parad", "tempo")):
@@ -429,7 +429,7 @@ def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
     if not candidatos:
         raise ValueError(
             f"{path.name}: nao encontrei aba com layout A/B/K/M/N/U. "
-            "Verifique se N e V existem e se a coluna U se chama Unidade Responsavel. "
+            "Verifique se N e U existem e se a coluna U se chama Unidade Responsavel. "
             + " | ".join(erros[:3])
         )
     _, _, aba = max(candidatos)
@@ -1020,7 +1020,7 @@ def detectar_indicador(path: Path) -> str:
     if _eh_subpath(path, SEM_DIR) or any("sem_mov" in p or "sem mov" in p for p in pais_proximos):
         return "sem_mov"
 
-    # So identifica Sem Mov desconhecido se o layout NOVO A/B/K/M/N/V
+    # So identifica Sem Mov desconhecido se o layout NOVO A/B/K/M/N/U
     # estiver presente; jamais usa Aging antigo da coluna O.
     try:
         localizar_layout_sem_mov(path)
@@ -1083,7 +1083,7 @@ def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iter
         unidade = texto(r.get("unidade_responsavel"))
         if not unidade:
             raise ValueError(
-                f"{path.name}: remessa {remessa} sem Unidade Responsavel V."
+                f"{path.name}: remessa {remessa} sem Unidade Responsavel U."
             )
         if unidade not in unidades_cache:
             unidades_cache[unidade] = resolver_unidade_sem_mov(unidade, gestao)
