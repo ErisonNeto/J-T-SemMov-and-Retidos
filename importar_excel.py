@@ -513,7 +513,7 @@ def _mapear_abas_sem_mov_cache(
 
     colunas_criticas = {
         mapa.get(campo, "") for campo in
-        ("remessa", "pedidos", "base_codigo", "aging_label")
+        ("remessa", "ultima_movimentacao", "unidade_responsavel", "aging_label")
     }
     colunas_criticas.discard("")
     colunas_criticas.add("A")
@@ -561,12 +561,9 @@ def _mapear_abas_sem_mov_cache(
                             raise ValueError(
                                 f"{path.name}: {aba} sem cabecalho Data na coluna A."
                             )
-                        if any(
-                            not cabecalho.get(col) for col in colunas_criticas
-                        ):
-                            raise ValueError(
-                                f"{path.name}: {aba} sem colunas obrigatorias."
-                            )
+                        _checar_cabecalhos_sem_mov(
+                            cabecalho, path.name, aba
+                        )
                         if referencia is None:
                             referencia = cabecalho
                         elif cabecalho != referencia:
@@ -1039,40 +1036,77 @@ def detectar_indicador(path: Path) -> str:
 
 
 def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iterator[dict]:
+    """A/B/K/M/N/V: remessa B vale uma unidade, base/gestor somente pela V.
+
+    - A: data operacional do snapshot
+    - B: remessa, nunca quantidade da coluna C
+    - K: tipo da ultima operacao
+    - M: data da ultima movimentacao, usada para conferir N
+    - N: dias sem movimento, fonte prioritaria do aging
+    - V: unidade responsavel, PROCV na Gestao Orlean
+    """
     for r in iter_sem_mov_layout(path, data_ref):
+        remessa = texto(r.get("remessa"))
+        if not remessa or len(remessa) < 8:
+            raise ValueError(
+                f"{path.name}: numero da remessa invalido na coluna B: {remessa!r}."
+            )
         data_linha = texto(r.get("data_operacional"))
-        if data_linha:
-            dt_linha = _excel_ou_texto_para_datetime(data_linha)
-            if dt_linha is None or dt_linha.date() != data_ref:
+        dt_linha = _data_br_sem_mov(data_linha)
+        if dt_linha != data_ref:
+            raise ValueError(
+                f"{path.name}: Data da coluna A para {remessa}: "
+                f"{data_linha!r}; esperado {data_ref}."
+            )
+        dt_mov = _data_br_sem_mov(r.get("ultima_movimentacao"))
+        if dt_mov is not None and dt_mov > data_ref:
+            raise ValueError(
+                f"{path.name}: remessa {remessa} com movimentacao da coluna M "
+                f"posterior a data do relatorio ({dt_mov} > {data_ref})."
+            )
+        # O usuario calcula N. Se a formula nao tiver cache salvo no XLSX,
+        # permite derivar A-M explicitamente; nao usa o aging antigo da O.
+        n_original = texto(r.get("aging_label"))
+        if n_original:
+            aging = aging_sem_mov(n_original)
+            if aging is None:
                 raise ValueError(
-                    f"{path.name}: DATA DIVERGENTE na linha de remessa "
-                    f"{r.get('remessa', '')}: arquivo {data_ref}, "
-                    f"coluna Data {data_linha!r}. Importação interrompida."
+                    f"{path.name}: Aging N invalido para {remessa}: {n_original!r}."
                 )
-        aging_label = texto(r.get("aging_label"))
-        aging = aging_sem_mov(aging_label)
-        if aging is None:
-            continue
-        codigo = norm_codigo(r.get("base_codigo"))
+        elif dt_mov is not None:
+            aging = (data_ref - dt_mov).days
+        else:
+            raise ValueError(
+                f"{path.name}: remessa {remessa} sem dias na coluna N "
+                "e sem data valida em M. Cole N como valores antes de importar."
+            )
+        if not 0 <= aging <= 3650:
+            raise ValueError(
+                f"{path.name}: Aging N fora do intervalo para {remessa}: {aging}."
+            )
+        unidade = texto(r.get("unidade_responsavel"))
+        if not unidade:
+            raise ValueError(
+                f"{path.name}: remessa {remessa} sem Unidade Responsavel V."
+            )
+        codigo, nome_base = resolver_unidade_sem_mov(unidade, gestao)
         g = gestao.get(codigo, {})
-        pedidos = num_pedidos(r.get("pedidos"))
-        motivo = texto(r.get("motivo_2")) or texto(r.get("motivo_1"))
         yield {
             "indicador": "sem_mov",
             "data": data_ref.isoformat(),
-            "remessa": texto(r.get("remessa")),
-            "pedidos": pedidos,
+            "remessa": remessa,
+            "pedidos": 1,  # COUNT remessa B por dia, nunca soma de C
             "base_codigo": codigo,
-            "base_nome": texto(r.get("base_nome")) or g.get("base_nome_gestao", ""),
-            "aging_label": aging_label or f"{aging} dias",
+            "base_nome": nome_base,
+            "aging_label": f"{aging} dias",
             "aging_valor": aging,
-            "acima_3": 1 if aging > 3 else 0,
-            "acima_10": 1 if aging > 10 else 0,
+            "acima_3": int(aging >= 4),
+            "acima_10": int(aging > 10),
             "uf": g.get("uf", ""),
             "rm": g.get("rm", ""),
             "sc": g.get("sc", ""),
             "regional": g.get("regional", ""),
-            "motivo": motivo,
+            "motivo": texto(r.get("motivo_1")), # K: ultima operacao
             "arquivo": path.name,
         }
 
@@ -1223,51 +1257,24 @@ def enviar_lote(session: requests.Session, registros: list[dict]) -> None:
 
 
 def verificar_layout_sem_mov_atual(path: Path) -> tuple[bool, str]:
-    """Confirma que a coluna de base foi mapeada pela semântica do CABEÇALHO.
-
-    Dados nacionais frequentemente vêm ordenados por base. Assim, as primeiras
-    3.000 linhas podem ter baixa correspondência com uma Gestão regional,
-    mesmo que a coluna e o arquivo estejam corretos.
-    """
-    sheet, linha, mapa = localizar_layout_sem_mov(path)
-    campos = {k: mapa.get(k, "") for k in (
-        "base_codigo", "base_nome", "aging_label", "remessa", "pedidos"
-    )}
-    cabecalhos = {}
-    with zipfile.ZipFile(path) as z:
-        strings = _shared_strings(z)
-        with z.open(sheet) as f:
-            for _, row in etree.iterparse(f, events=("end",), tag=NS + "row"):
-                if int(row.get("r") or 0) == linha:
-                    for cell in row.findall(NS + "c"):
-                        letra = _col(cell.get("r", ""))
-                        if letra in campos.values():
-                            cabecalhos[letra] = normalizar(_valor_cell(cell, strings))
-                    row.clear()
-                    break
-                row.clear()
-                while row.getprevious() is not None:
-                    del row.getparent()[0]
-
-    codigo = cabecalhos.get(campos["base_codigo"], "")
-    aging = cabecalhos.get(campos["aging_label"], "")
-    remessa = cabecalhos.get(campos["remessa"], "")
-    pedidos = cabecalhos.get(campos["pedidos"], "")
-    nome = cabecalhos.get(campos["base_nome"], "")
-    confiavel = (
-        "codigo" in codigo and "base" in codigo and "mais recente" in codigo
-        and "aging" in aging
-        and "remessa" in remessa
-        and "pedido" in pedidos
-        and ("mais recente" in nome or not campos["base_nome"])
+    try:
+        sheet, _, mapa = localizar_layout_sem_mov(path)
+    except ValueError as exc:
+        return False, str(exc)
+    esperado = (
+        mapa.get("data_operacional") == "A"
+        and mapa.get("remessa") == "B"
+        and mapa.get("motivo_1") == "K"
+        and mapa.get("ultima_movimentacao") == "M"
+        and mapa.get("aging_label") == "N"
+        and mapa.get("unidade_responsavel") == "V"
     )
-    detalhes = (
-        f"aba={sheet} | base={campos['base_codigo']} ({codigo}) "
-        f"| nome={campos['base_nome']} ({nome}) "
-        f"| aging={campos['aging_label']} ({aging}) "
-        f"| remessa={campos['remessa']} ({remessa})"
+    return esperado, (
+        f"aba={sheet} | A=Data | B=Numero Remessa | K=Ultima Operacao "
+        "| M=Data Ultima Movimentacao | N=Dias Sem Mov "
+        "| V=Unidade Responsavel (Gestao Orlean)"
     )
-    return confiavel, detalhes
+
 
 
 def processar_arquivo(
@@ -1285,6 +1292,7 @@ def processar_arquivo(
     )
 
     lote: dict[str, dict] = {}
+    vistos_sem_mov: dict[str, tuple[str, int]] = {}
     linhas = pedidos = enviados = sem_gestao = 0
     proximo_progresso = 10000
 
@@ -1295,10 +1303,10 @@ def processar_arquivo(
         raise ValueError(f"{path.name}: nenhuma linha reconhecida. Confira colunas e Aging.")
 
     if indicador == "sem_mov":
-        if sum(int(rec.get("pedidos") or 0) for rec in amostra) <= 0:
+        if any(not texto(rec.get("remessa")) for rec in amostra):
             raise ValueError(
-                f"{path.name}: amostra de Sem Mov não contém pedidos positivos. "
-                "Provável aba de resumo/pivot selecionada; importação bloqueada."
+                f"{path.name}: amostra de Sem Mov com remessa B vazia. "
+                "Importação bloqueada."
             )
         sem_match_amostra = sum(1 for rec in amostra if norm_codigo(rec.get("base_codigo")) not in gestao)
         taxa_sem_match = sem_match_amostra / len(amostra)
@@ -1327,6 +1335,19 @@ def processar_arquivo(
                 )
 
     for rec in chain(amostra, gerador):
+        if indicador == "sem_mov":
+            numero = texto(rec["remessa"])
+            identidade = (norm_codigo(rec.get("base_codigo")), int(rec["aging_valor"]))
+            anterior = vistos_sem_mov.get(numero)
+            if anterior is not None:
+                if anterior != identidade:
+                    raise ValueError(
+                        f"{path.name}: remessa {numero} repetida no mesmo dia "
+                        "com unidade responsavel ou aging diferente. "
+                        "Nao atribuir automaticamente a duas bases."
+                    )
+                continue
+            vistos_sem_mov[numero] = identidade
         chave = registro_chave(rec)
         if chave not in lote:
             linhas += 1
