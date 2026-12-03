@@ -25,6 +25,8 @@ import sys
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
+import tempfile
+import shutil
 
 TIPOS = {"monitoramento de movimentacao em tempo real": "sem_mov",
          "estatistica de itens retidos na base": "retidos"}
@@ -157,10 +159,11 @@ def montar_banco(conn):
     """)
 
 
-def auditar_arquivo(path, conn):
-    tipo_ = tipo(path.name)
+def auditar_arquivo(path, conn, nome_exibicao=None):
+    nome_exibicao = nome_exibicao or path.name
+    tipo_ = tipo(nome_exibicao.split(' :: ')[-1])
     result = {
-        "indicador": tipo_, "arquivo": path.name,
+        "indicador": tipo_, "arquivo": nome_exibicao,
         "tamanho_mb": round(path.stat().st_size / (1024 * 1024), 2),
         "abas": 0, "linhas": 0, "remessas_validas": 0,
         "duplicadas_no_arquivo": 0, "remessas_vazias": 0,
@@ -172,7 +175,7 @@ def auditar_arquivo(path, conn):
         result["avisos"].append("Nome nao corresponde a Sem Mov ou Retidos.")
         return result
 
-    conn.execute("DELETE FROM unicos_arquivo WHERE arquivo = ?", (path.name,))
+    conn.execute("DELETE FROM unicos_arquivo WHERE arquivo = ?", (nome_exibicao,))
     with zipfile.ZipFile(path) as z:
         strings = compart_strings(z)
         sheets = sorted(x for x in z.namelist() if SHEET.match(x))
@@ -204,7 +207,7 @@ def auditar_arquivo(path, conn):
                 result["remessas_validas"] += 1
                 r = conn.execute(
                     "INSERT OR IGNORE INTO unicos_arquivo(arquivo,remessa) VALUES(?,?)",
-                    (path.name, numero),
+                    (nome_exibicao, numero),
                 )
                 if r.rowcount == 0:
                     result["duplicadas_no_arquivo"] += 1
@@ -231,9 +234,51 @@ def auditar_arquivo(path, conn):
             if cabecalho is not None and lidas_aba == 0:
                 result["avisos"].append(sheet + ": cabecalho, mas sem registros")
     result["unicas_no_arquivo"] = conn.execute(
-        "SELECT COUNT(*) FROM unicos_arquivo WHERE arquivo=?", (path.name,)
+        "SELECT COUNT(*) FROM unicos_arquivo WHERE arquivo=?", (nome_exibicao,)
     ).fetchone()[0]
     return result
+
+
+def encontrar_fontes(entrada, filtro, temp):
+    """XLSX soltos e XLSX dentro de ZIPs (sem extrair caminhos arbitrarios)."""
+    itens, vistos = [], set()
+    fontes = sorted(
+        x for x in entrada.rglob("*")
+        if x.is_file() and not x.name.startswith("~$")
+        and x.suffix.lower() in (".xlsx", ".zip")
+    )
+    contador = 0
+    for origem in fontes:
+        if origem.suffix.lower() == ".xlsx":
+            if tipo(origem.name) and (not filtro or filtro in origem.name):
+                chave = ("xlsx", str(origem.resolve()))
+                if chave not in vistos:
+                    itens.append((origem, str(origem.relative_to(entrada))))
+                    vistos.add(chave)
+            continue
+        try:
+            with zipfile.ZipFile(origem) as z:
+                for item in z.infolist():
+                    nome = Path(item.filename).name
+                    if (item.is_dir() or not nome.lower().endswith(".xlsx")
+                        or not tipo(nome) or (filtro and filtro not in nome)):
+                        continue
+                    if item.file_size > 600 * 1024 * 1024:
+                        print("  IGNORADO >600 MiB:", origem.name, nome)
+                        continue
+                    chave = ("zip", str(origem.resolve()), item.filename)
+                    if chave in vistos:
+                        continue
+                    contador += 1
+                    destino = temp / f"zip_{contador:05d}.xlsx"
+                    with z.open(item) as fonte, destino.open("wb") as gravar:
+                        shutil.copyfileobj(fonte, gravar, length=1024 * 1024)
+                    label = str(origem.relative_to(entrada)) + " :: " + item.filename
+                    itens.append((destino, label))
+                    vistos.add(chave)
+        except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
+            print(f"  AVISO ZIP {origem.name}: {exc}", flush=True)
+    return itens
 
 
 def main():
@@ -250,14 +295,18 @@ def main():
              else Path(__file__).resolve().parent / "dados" / "auditoria_do_zero")
     saida.mkdir(parents=True, exist_ok=True)
 
-    files = sorted(p for p in entrada.rglob("*.xlsx")
-                   if p.is_file() and tipo(p.name)
-                   and (not args.filtro or args.filtro in p.name))
+    # Recebe XLSX individuais e fontes compactadas; filtra pelo nome
+    # do Excel mesmo quando a planilha esta dentro do ZIP.
+    temporario = tempfile.TemporaryDirectory(prefix="auditoria_jt_")
+    files = encontrar_fontes(entrada, args.filtro, Path(temporario.name))
     if not files:
-        raise RuntimeError("Nao foram encontrados XLSX Sem Mov/Retidos no filtro indicado.")
+        raise RuntimeError(
+            "Nenhum XLSX Sem Mov/Retidos encontrado. Confira --entrada. "
+            "Use --filtro '' para incluir todas as datas."
+        )
     print(f"Arquivos selecionados: {len(files)}")
-    for x in files:
-        print("  ", x.name, f"({x.stat().st_size / (1024*1024):,.1f} MiB)")
+    for caminho, origem in files:
+        print("  ", origem, f"({caminho.stat().st_size / (1024*1024):,.1f} MiB)")
 
     # SQLite de auditoria nao e banco da JT e nao precisa de servidor.
     db = saida / "unicos_auditoria.sqlite"
@@ -267,9 +316,9 @@ def main():
     try:
         montar_banco(conn)
         relatorios = []
-        for idx, f in enumerate(files, 1):
-            print(f"[{idx}/{len(files)}] Lendo {f.name}...", flush=True)
-            result = auditar_arquivo(f, conn)
+        for idx, (f, nome) in enumerate(files, 1):
+            print(f"[{idx}/{len(files)}] Lendo {nome}...", flush=True)
+            result = auditar_arquivo(f, conn, nome)
             conn.commit()
             relatorios.append(result)
             print(
@@ -304,6 +353,7 @@ def main():
         print("NENHUM DADO FOI ENVIADO AO POSTGRESQL.")
     finally:
         conn.close()
+        temporario.cleanup()
 
 
 if __name__ == "__main__":
