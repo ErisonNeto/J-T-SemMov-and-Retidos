@@ -76,7 +76,7 @@ def percentuais_da_volumetria(raw, volume, inicio, fim, uf='', sc='', base='', e
     }
     ret_v = {
         'percentual': None, 'pedidos': None, 'limiar_dias': 3,
-        'criterio': 'retidos com aging > 3 dias (4 dias ou mais); vencimento do SLA nao verificado',
+        'criterio': 'Retidos com 4 dias ou mais apos data prevista de entrega (coluna N do JMS)',
         'meta_percentual': METAS_PERCENTUAIS['retidos_aging'],
         'minimo_percentual': MINIMOS_PERCENTUAIS['retidos_aging'],
         'dentro_meta': None,
@@ -86,11 +86,11 @@ def percentuais_da_volumetria(raw, volume, inicio, fim, uf='', sc='', base='', e
     # KPI oficial fica indisponivel ate integrarmos a data do prazo.
     retidos_sla = {
         'percentual': None, 'pedidos': None, 'limiar_dias_apos_vencimento': 3,
-        'criterio': 'pedidos com mais de 3 dias apos o prazo de vencimento',
+        'criterio': 'Indicador formal de SLA separado; data prevista do JMS precisa ser validada como prazo contratual',
         'meta_percentual': METAS_PERCENTUAIS['retidos_sla_vencido'],
         'minimo_percentual': MINIMOS_PERCENTUAIS['retidos_sla_vencido'],
         'dentro_meta': None,
-        'status': 'aguardando_data_de_vencimento',
+        'status': 'aguardando_confirmacao_do_prazo_sla_formal',
     }
     saida = {
         'coletada': None, 'saida_entrega': None, 'total': None,
@@ -184,8 +184,8 @@ def percentuais_da_volumetria(raw, volume, inicio, fim, uf='', sc='', base='', e
             'com acumulado de snapshots no periodo. Referencias '
             'de 5% e 3% aplicadas aos percentuais operacionais, '
             'nao aos totais de quantidade. Nao confundir aging de '
-            'Retidos com prazo de SLA vencido; a fonte atual nao '
-            'traz data de vencimento. Recorte DC/CD nao confirmado.'
+            'Retidos com prazo contratual de SLA; a Data Prevista de '
+            'Entrega (N) precisa ser validada como SLA. Recorte DC/CD nao confirmado.'
         )
     return saida
 
@@ -808,7 +808,7 @@ def snapshot(
         'aviso': (
             'Retrato de um único dia. Contagem de remessas (COUNT), não pedidos. '
             + ('Sem Mov: mais de 3 dias (4 dias ou mais). ' if indicador == 'sem_mov'
-               else 'Retidos: 4 dias ou mais. ')
+               else 'Retidos: 4+ dias apos a data prevista de entrega (coluna N). ')
             + 'Só compare com planilha da mesma data, bases e faixas de dias.'
         ),
     }
