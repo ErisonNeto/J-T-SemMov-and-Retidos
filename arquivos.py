@@ -184,12 +184,9 @@ def _consultar_resumo() -> pd.DataFrame:
                    d.data::text AS data,
                    COALESCE(d.base_codigo, '') AS base_codigo,
                    COALESCE(d.aging_valor, 0)::int AS aging_valor,
-                   CASE WHEN d.indicador = 'sem_mov' THEN
-                        COUNT(DISTINCT NULLIF(BTRIM(d.remessa), ''))
+                   COUNT(DISTINCT NULLIF(BTRIM(d.remessa), ''))
                         FILTER (WHERE COALESCE(d.pedidos, 0) > 0)::bigint
-                   ELSE
-                        SUM(COALESCE(d.pedidos, 0))::bigint
-                   END AS pedidos,
+                        AS pedidos,
                    COUNT(*)::bigint AS linhas
             FROM public.sem_mov_retidos_detalhe AS d
             WHERE d.data >= %s::date
