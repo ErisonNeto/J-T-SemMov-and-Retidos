@@ -1,25 +1,30 @@
-"""Regressao: JMS exporta Sem Mov 27/28/29 em tres worksheets."""
+"""Regressao Sem Mov: layout A/B/K/M/N/V, sem usar C/I/J/O."""
 import tempfile
 import unittest
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from importar_excel import (
-    mapear_abas_sem_mov, sem_mov_records, processar_arquivo,
+    localizar_layout_sem_mov, mapear_abas_sem_mov,
+    sem_mov_records, processar_arquivo, resolver_unidade_sem_mov,
 )
 
 NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 
-def arquivo_falso(pasta, dias):
-    destino = Path(pasta) / "Monitoramento de movimentação em tempo real (novo)(Detalhes)33620020261201090000.xlsx"
+def arquivo_falso(pasta, dias, repetir=False, v_cab="Unidade Responsável"):
+    destino = Path(pasta) / (
+        "Monitoramento de movimentação em tempo real (novo)(Detalhes)"
+        "33620020261201090000.xlsx"
+    )
     cabecalhos = {
-        "A": "Data", "B": "Número da Remessa", "C": "Pedidos",
-        "I": "Código da base mais recente",
-        "J": "Nome da base mais recente", "O": "Aging",
-        "T": "Nome de pacote problemático",
+        "A": "Data do relatório", "B": "Número da Remessa",
+        "C": "Pedidos", "I": "Código da base mais recente",
+        "J": "Nome da base mais recente", "K": "Tipo da última operação",
+        "M": "Data da última movimentação", "N": "Dias sem movimento",
+        "O": "Aging antigo", "V": v_cab,
     }
 
     def celula(letra, linha, valor, texto=False):
@@ -39,14 +44,21 @@ def arquivo_falso(pasta, dias):
             )
             linhas = [f'<row r="1">{cabecalho}</row>']
             for r in range(2, 14):
-                serial = (dias_linha[r - 2] - date(1899, 12, 30)).days
+                d = dias_linha[r - 2]
+                serial = (d - date(1899, 12, 30)).days
+                dias_antes = d - timedelta(days=5)
+                remessa = 999000000000000 + (0 if repetir else numero * 100) + r
                 dados = (
                     celula("A", r, serial),
-                    celula("B", r, str(999000000000000 + numero * 100 + r)),
-                    celula("C", r, "1"),
-                    celula("I", r, "961001"),
-                    celula("J", r, "Base Teste", texto=True),
-                    celula("O", r, "Exceed 4 days with no track", texto=True),
+                    celula("B", r, str(remessa), texto=True),
+                    celula("C", r, "999"), # nunca usar C como quantidade
+                    celula("I", r, "961999"), # base errada, nunca usar I/J
+                    celula("J", r, "Base mais recente ERRADA", texto=True),
+                    celula("K", r, "Recebimento na base", texto=True),
+                    celula("M", r, dias_antes.isoformat(), texto=True),
+                    celula("N", r, "5"), # aging escolhido
+                    celula("O", r, "99"), # aging antigo incorreto
+                    celula("V", r, "961001"),
                 )
                 linhas.append(f'<row r="{r}">{"".join(dados)}</row>')
             xml = (
@@ -57,89 +69,87 @@ def arquivo_falso(pasta, dias):
     return destino
 
 
-class TestSemMovMultiplasAbas(unittest.TestCase):
-    def test_tres_dias_num_arquivo_sem_perder_28_29(self):
+GESTAO = {
+    "961001": {
+        "base_nome_gestao": "BASE RESPONSAVEL CORRETA",
+        "rm": "ORLEAN", "sc": "S/C Teste", "uf": "TO",
+    }
+}
+
+
+class TestSemMovLayoutNovo(unittest.TestCase):
+    def test_tres_dias_abas_e_nova_base(self):
         with tempfile.TemporaryDirectory() as pasta:
             dias = [date(2026, 11, 27), date(2026, 11, 28),
                     date(2026, 11, 29)]
             path = arquivo_falso(pasta, dias)
-            mapa = mapear_abas_sem_mov(path)
             self.assertEqual(
-                mapa, {
+                mapear_abas_sem_mov(path),
+                {
                     "2026-11-27": ["xl/worksheets/sheet1.xml"],
                     "2026-11-28": ["xl/worksheets/sheet2.xml"],
                     "2026-11-29": ["xl/worksheets/sheet3.xml"],
-                }
+                },
             )
-            gestao = {"961001": {"rm": "ORLEAN", "sc": "S/C Teste", "uf": "PA"}}
             for dia in dias:
                 with self.subTest(dia=dia):
-                    linhas = list(sem_mov_records(path, gestao, dia))
-                    self.assertEqual(len(linhas), 12)
-                    self.assertTrue(all(r["data"] == dia.isoformat() for r in linhas))
+                    regs = list(sem_mov_records(path, GESTAO, dia))
+                    self.assertEqual(len(regs), 12)
+                    self.assertTrue(all(r["base_codigo"] == "961001" for r in regs))
+                    self.assertTrue(all(r["sc"] == "S/C Teste" for r in regs))
+                    self.assertTrue(all(r["pedidos"] == 1 for r in regs))
+                    self.assertTrue(all(r["aging_valor"] == 5 for r in regs))
+                    self.assertTrue(all(r["motivo"] == "Recebimento na base" for r in regs))
                     a, pedidos, _, sem_gestao = processar_arquivo(
-                        path, "sem_mov", dia, gestao, None, True
+                        path, "sem_mov", dia, GESTAO, None, True
                     )
                     self.assertEqual((a, pedidos, sem_gestao), (12, 12, 0))
 
-    def test_duas_abas_mesmo_dia_somadas_com_segurança(self):
+    def test_duas_abas_mesmo_dia_remessas_repetidas_nao_duplicam(self):
         with tempfile.TemporaryDirectory() as pasta:
             dia = date(2026, 11, 30)
-            path = arquivo_falso(pasta, [dia, dia])
-            self.assertEqual(mapear_abas_sem_mov(path)[dia.isoformat()], [
-                "xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"
-            ])
-            gestao = {"961001": {"rm": "ORLEAN", "sc": "Teste"}}
-            linhas = list(sem_mov_records(path, gestao, dia))
-            self.assertEqual(len(linhas), 24)
-            self.assertEqual(len({r["remessa"] for r in linhas}), 24)
-
-    def test_multiplos_dias_misturados_dentro_da_mesma_aba(self):
-        with tempfile.TemporaryDirectory() as pasta:
-            d27, d28, d29 = (
-                date(2026, 11, 27), date(2026, 11, 28), date(2026, 11, 29)
+            path = arquivo_falso(pasta, [dia, dia], repetir=True)
+            self.assertEqual(len(mapear_abas_sem_mov(path)[dia.isoformat()]), 2)
+            rows = list(sem_mov_records(path, GESTAO, dia))
+            self.assertEqual(len(rows), 24)
+            linhas, pedidos, _, sem_gestao = processar_arquivo(
+                path, "sem_mov", dia, GESTAO, None, True
             )
+            self.assertEqual((linhas, pedidos, sem_gestao), (12, 12, 0))
+
+    def test_varios_dias_misturados_em_aba(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            a, b, c = date(2026,11,27), date(2026,11,28), date(2026,11,29)
             path = arquivo_falso(pasta, [
-                [d27] * 7 + [d28] * 5,
-                [d28] * 6 + [d29] * 6,
-                [d29] * 12,
+                [a]*7 + [b]*5, [b]*6 + [c]*6, [c]*12,
             ])
-            self.assertEqual(
-                mapear_abas_sem_mov(path), {
-                    "2026-11-27": ["xl/worksheets/sheet1.xml"],
-                    "2026-11-28": [
-                        "xl/worksheets/sheet1.xml",
-                        "xl/worksheets/sheet2.xml",
-                    ],
-                    "2026-11-29": [
-                        "xl/worksheets/sheet2.xml",
-                        "xl/worksheets/sheet3.xml",
-                    ],
-                }
-            )
-            gestao = {"961001": {"rm": "ORLEAN", "sc": "Teste"}}
-            for dia, esperado in [(d27, 7), (d28, 11), (d29, 18)]:
-                with self.subTest(dia=dia):
-                    registros = list(sem_mov_records(path, gestao, dia))
-                    self.assertEqual(len(registros), esperado)
-                    self.assertTrue(
-                        all(item["data"] == dia.isoformat()
-                            for item in registros)
-                    )
-                    linhas, pedidos, _, sem_gestao = processar_arquivo(
-                        path, "sem_mov", dia, gestao, None, True
-                    )
-                    self.assertEqual(
-                        (linhas, pedidos, sem_gestao),
-                        (esperado, esperado, 0)
-                    )
+            self.assertEqual(mapear_abas_sem_mov(path), {
+                "2026-11-27": ["xl/worksheets/sheet1.xml"],
+                "2026-11-28": ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet2.xml"],
+                "2026-11-29": ["xl/worksheets/sheet2.xml", "xl/worksheets/sheet3.xml"],
+            })
+            for dia, esperado in ((a,7),(b,11),(c,18)):
+                self.assertEqual(len(list(sem_mov_records(path, GESTAO, dia))), esperado)
 
-    def test_falha_ao_pedir_dia_ausente(self):
+    def test_sem_v_responsavel_reprovado(self):
         with tempfile.TemporaryDirectory() as pasta:
-            path = arquivo_falso(pasta, [date(2026, 11, 27),
-                                        date(2026, 11, 28)])
+            path = arquivo_falso(pasta, [date(2026,11,27)],
+                                 v_cab="Código da base mais recente")
+            with self.assertRaisesRegex(ValueError, "layout A/B/K/M/N/V"):
+                localizar_layout_sem_mov(path)
+
+    def test_proc_nome_exato_e_nao_inferir_base_mais_recente(self):
+        cod, _ = resolver_unidade_sem_mov("BASE RESPONSAVEL CORRETA", GESTAO)
+        self.assertEqual(cod, "961001")
+        cod, nome = resolver_unidade_sem_mov("BASE NACIONAL DESCONHECIDA", GESTAO)
+        self.assertEqual(cod, "")
+        self.assertEqual(nome, "BASE NACIONAL DESCONHECIDA")
+
+    def test_dia_ausente_bloqueado(self):
+        with tempfile.TemporaryDirectory() as pasta:
+            path = arquivo_falso(pasta, [date(2026, 11, 27)])
             with self.assertRaisesRegex(ValueError, "nao possui dados"):
-                list(sem_mov_records(path, {}, date(2026, 11, 30)))
+                list(sem_mov_records(path, GESTAO, date(2026,11,30)))
 
 
 if __name__ == "__main__":
