@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""Auditoria somente leitura dos arquivos JMS para reconstrucao do zero.
 
-Varre os XLSX originais de Sem Mov e Retidos sem carregar pandas ou openpyxl,
+Varre somente 10 XLSX de dados/sem_mov e 10 de dados/retidos, ignorando ZIPs,
 e grava resumo CSV, relatorio de cabecalhos e contagem de remessas unicas.
 O SQLite e criado SOMENTE dentro da pasta de auditoria, nunca na VM/JT API.
 
@@ -259,80 +259,47 @@ def _crc32_arquivo(path):
 
 
 def encontrar_fontes(entrada, filtro, temp):
-    """XLSX originais + XLSX de ZIP, sem repetir copias byte a byte.
+    """Le APENAS os 10 XLSX de dados/sem_mov e os 10 de dados/retidos.
 
-    A chave de duplicidade usa basename, tamanho real e CRC32 do XLSX,
-    equivalente ao checksum registrado no diretorio central do ZIP.
-    Em caso de diferenca de conteudo, os dois arquivos sao conservados.
-    Sempre prioriza arquivos soltos frente as copias nos ZIPs.
+    Nao abre ZIP nem usa arquivos XLSX de outras pastas. Se a cobertura
+    nao for exatamente 10 arquivos de cada indicador, bloqueia a auditoria
+    para evitar aceitar relatorios parciais como se fossem completos.
     """
-    itens, vistos, duplicados = [], {}, []
-    fontes = sorted(
-        (x for x in entrada.rglob("*")
-         if x.is_file() and not x.name.startswith("~$")
-         and x.suffix.lower() in (".xlsx", ".zip")),
-        key=lambda x: str(x).casefold(),
-    )
-    soltos = [x for x in fontes if x.suffix.lower() == ".xlsx"]
-    arquivos_zip = [x for x in fontes if x.suffix.lower() == ".zip"]
-
-    for origem in soltos:
-        if not tipo(origem.name) or (filtro and filtro not in origem.name):
-            continue
-        nome = origem.name.casefold()
-        chave = (nome, origem.stat().st_size, _crc32_arquivo(origem))
-        label = str(origem.relative_to(entrada))
-        if chave in vistos:
-            duplicados.append((label, vistos[chave]))
-            continue
-        itens.append((origem, label))
-        vistos[chave] = label
-
-    contador = 0
-    for origem in arquivos_zip:
-        try:
-            with zipfile.ZipFile(origem) as z:
-                for item in z.infolist():
-                    nome = Path(item.filename).name
-                    if (item.is_dir() or not nome.lower().endswith(".xlsx")
-                        or not tipo(nome) or (filtro and filtro not in nome)):
-                        continue
-                    label = str(origem.relative_to(entrada)) + " :: " + item.filename
-                    if item.file_size > 600 * 1024 * 1024:
-                        print("  IGNORADO >600 MiB:", label, flush=True)
-                        continue
-                    chave = (nome.casefold(), item.file_size, item.CRC)
-                    if chave in vistos:
-                        duplicados.append((label, vistos[chave]))
-                        continue
-                    contador += 1
-                    destino = temp / f"zip_{contador:05d}.xlsx"
-                    # NUNCA usa item.filename como caminho de gravacao:
-                    # evita escrita fora da pasta temporaria (ZIP slip).
-                    with z.open(item) as fonte, destino.open("wb") as gravar:
-                        shutil.copyfileobj(fonte, gravar, length=1024 * 1024)
-                    if destino.stat().st_size != item.file_size:
-                        raise ValueError(f"Tamanho diferente apos extrair: {label}")
-                    itens.append((destino, label))
-                    vistos[chave] = label
-        except (OSError, zipfile.BadZipFile, RuntimeError, ValueError) as exc:
-            print(f"  AVISO ZIP {origem.name}: {exc}", flush=True)
-
-    print(
-        f"FONTES UNICAS: {len(itens)} | COPIAS XLSX/ZIP IGNORADAS: "
-        f"{len(duplicados)}",
-        flush=True,
-    )
-    for copia, original in duplicados[:12]:
-        print(f"  DUPLICATA IGNORADA: {copia} (igual a {original})", flush=True)
-    if len(duplicados) > 12:
-        print(f"  ... e mais {len(duplicados)-12} copia(s)", flush=True)
-    return itens
+    _ = temp  # Mantido por compatibilidade com quem chama a funcao.
+    arquivos = []
+    for pasta_nome, indicador in (("sem_mov", "sem_mov"), ("retidos", "retidos")):
+        pasta = entrada / pasta_nome
+        if not pasta.is_dir():
+            raise RuntimeError(
+                f"Pasta obrigatoria nao encontrada: {pasta}. "
+                "Informe --entrada apontando para a pasta dados."
+            )
+        grupo = sorted(
+            [f for f in pasta.glob("*.xlsx")
+             if f.is_file() and not f.name.startswith("~$")
+             and tipo(f.name) == indicador
+             and (not filtro or filtro in f.name)],
+            key=lambda item: item.name.casefold(),
+        )
+        print(
+            f"{indicador.upper()}: {len(grupo)} arquivo(s) XLSX na pasta "
+            f"{pasta} (ZIPs ignorados).",
+            flush=True,
+        )
+        if len(grupo) != 10:
+            raise RuntimeError(
+                f"Esperados exatamente 10 XLSX de {indicador}, mas "
+                f"encontrados {len(grupo)} em {pasta}. "
+                "Nenhum arquivo sera auditado ate corrigir a cobertura."
+            )
+        arquivos.extend((arq, str(arq.relative_to(entrada))) for arq in grupo)
+    print("AUDITORIA: 10 SEM MOV + 10 RETIDOS = 20 XLSX (nenhum ZIP).", flush=True)
+    return arquivos
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--entrada", required=True, help="Pasta com os XLSX baixados do JMS")
+    p.add_argument("--entrada", required=True, help="Pasta dados contendo sem_mov e retidos")
     p.add_argument("--filtro", default="20261203",
                    help="Sequencia no nome do arquivo, ex.: 20261203")
     p.add_argument("--saida", default="")
@@ -344,8 +311,7 @@ def main():
              else Path(__file__).resolve().parent / "dados" / "auditoria_do_zero")
     saida.mkdir(parents=True, exist_ok=True)
 
-    # Recebe XLSX individuais e fontes compactadas; filtra pelo nome
-    # do Excel mesmo quando a planilha esta dentro do ZIP.
+    # Modo estrito: somente dez XLSX de cada subpasta, NENHUM ZIP.
     temporario = tempfile.TemporaryDirectory(prefix="auditoria_jt_")
     files = encontrar_fontes(entrada, args.filtro, Path(temporario.name))
     if not files:
