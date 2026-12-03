@@ -345,337 +345,151 @@ def iter_xlsx(path: Path, colunas: set[str]) -> Iterator[dict]:
 
 
 
-SEM_MOV_ALIASES = {
-    "remessa": {
-        "numero da remessa", "número da remessa", "remessa", "waybill no.", "waybill no",
-    },
-    "pedidos": {"pedidos", "pedido", "quantidade de pedidos", "qtd pedidos"},
-    "base_codigo": {
-        "codigo da base", "código da base", "codigo da base de entrega", "código da base de entrega",
-        "codigo da estacao", "código da estação", "estacao no.", "estacao no", "estação no.", "estação no",
-    },
-    "base_nome": {
-        "nome da base", "nome da base de entrega", "base de entrega", "estacao", "estação",
-    },
-    "aging_label": {
-        "aging", "aging label", "faixa aging", "tempo sem movimentacao", "tempo sem movimentação",
-        "dias sem movimentacao", "dias sem movimentação", "dias sem mov", "tempo de permanencia",
-        "tempo de permanência", "dias parado", "dias parados",
-    },
-    "motivo_1": {
-        "pacote problematico", "pacote problemático", "motivo", "tipo de problema",
-        "tipos de problemas", "ultima operacao", "última operação", "ultimo status", "último status",
-    },
-    "motivo_2": {
-        "tipos de problemas de primeiro nivel", "tipos de problemas de primeiro nível",
-        "tipos de problemas de segundo nivel", "tipos de problemas de segundo nível",
-    },
+# SEM MOV JMS 2026 (layout acordado pela operacao).
+# Colunas C, I, J e O nao participam de NENHUMA decisao do indicador.
+SEM_MOV_COLUNAS = {
+    "data_operacional": "A",
+    "remessa": "B",
+    "motivo_1": "K",
+    "ultima_movimentacao": "M",
+    "aging_label": "N",
+    "unidade_responsavel": "V",
 }
 
 
-def _campo_sem_mov_por_cabecalho(cab: str) -> Optional[str]:
-    """Mapeia o cabeçalho do Sem Mov sem depender da letra da coluna."""
-    n = normalizar(cab)
-    if not n:
-        return None
-
-    for campo, aliases in SEM_MOV_ALIASES.items():
-        aliases_norm = {normalizar(a) for a in aliases}
-        if n in aliases_norm:
-            return campo
-
-    # Fallbacks semânticos para pequenas mudanças de nomenclatura.
-    if n in {"data", "data de referencia", "data do relatorio",
-             "data operacional", "data do snapshot", "data da consulta"}:
-        return "data_operacional"
-    if "remessa" in n or "waybill" in n:
-        return "remessa"
-    if "pedido" in n and "data" not in n:
-        return "pedidos"
-    if ("codigo" in n or "estacao no" in n) and ("base" in n or "estacao" in n):
-        return "base_codigo"
-    if "nome" in n and ("base" in n or "estacao" in n):
-        return "base_nome"
-    if "aging" in n or ("dia" in n and ("mov" in n or "parad" in n or "perman" in n)):
-        return "aging_label"
-    if "problema" in n or "motivo" in n or "ultima operacao" in n or "ultimo status" in n:
-        return "motivo_1"
-    return None
-
-
-
-def _prioridade_coluna_sem_mov(campo: str, cabecalho: str) -> int:
-    """Seleciona a base que está com a remessa, nunca a base remetente.
-
-    No layout novo o código da base remetente precede o código da base mais
-    recente. O primeiro campo correspondente não é necessariamente correto.
-    """
-    n = normalizar(cabecalho)
-    if campo == "base_codigo":
-        if "mais recente" in n and ("codigo" in n or "estacao" in n):
-            return 120
-        if "base de entrega" in n and "codigo" in n:
-            return 100
-        if "remetente" in n or "origem" in n:
-            return 0
-        return 50
-    if campo == "base_nome":
-        if "mais recente" in n:
-            return 120
-        if "base de entrega" in n:
-            return 100
-        if "remetente" in n or "origem" in n:
-            return 0
-        return 50
-    if campo == "aging_label":
-        if n in ("aging", "aging label", "faixa aging"):
-            return 120
-        return 70
-    if campo == "remessa":
-        return 100 if n in ("numero da remessa", "remessa", "waybill no", "waybill no.") else 10
-    if campo == "pedidos":
-        return 100 if n in ("pedidos", "pedido", "quantidade de pedidos") else 10
-    return 50
-
-
-def _achar_coluna_aging_sem_mov(
-    z: zipfile.ZipFile,
-    sheet: str,
-    strings: list[str],
-    header_row: int,
-    colunas_ja_usadas: set[str],
-) -> Optional[str]:
-    """Descobre a coluna de Aging pela amostra dos valores quando o cabeçalho mudou."""
-    contagem: dict[str, int] = {}
-    lidas = 0
-    with z.open(sheet) as f:
-        context = etree.iterparse(f, events=("end",), tag=NS + "row")
-        for _, row in context:
-            numero_linha = int(row.get("r") or 0)
-            if numero_linha <= header_row:
-                row.clear()
-                continue
-            for cell in row.findall(NS + "c"):
-                col = _col(cell.get("r", ""))
-                if not col or col in colunas_ja_usadas:
-                    continue
-                valor = _valor_cell(cell, strings)
-                if aging_sem_mov(valor) is not None:
-                    contagem[col] = contagem.get(col, 0) + 1
-            lidas += 1
-            row.clear()
-            while row.getprevious() is not None:
-                del row.getparent()[0]
-            if lidas >= 120:
-                break
-
-    if not contagem:
-        return None
-    col, qtd = max(contagem.items(), key=lambda x: x[1])
-    # Evita escolher uma coluna acidentalmente numérica por uma ou duas linhas.
-    return col if qtd >= max(3, int(lidas * 0.15)) else None
-
-
-def _layout_sem_mov_posicional_conhecido(path: Path) -> Optional[tuple[str, int, dict[str, str]]]:
-    """Detecta rapidamente o layout antigo conhecido do Sem Mov.
-
-    No layout histórico da J&T: B=remessa, C=pedidos, I=código da base,
-    J=nome da base, K=última operação, O=aging e T=problema. Preferimos
-    esse mapa quando a coluna O realmente contém Aging, evitando escolher
-    por engano outra coluna de código existente no cabeçalho.
-    """
-    with zipfile.ZipFile(path) as z:
-        sheets = _sheet_paths(z)
-        if not sheets:
-            return None
-        strings = _shared_strings(z)
-        sheet = sheets[0]
-        validos = 0
-        com_codigo = 0
-        com_remessa_e_pedidos = 0
-        lidas = 0
-        with z.open(sheet) as f:
-            context = etree.iterparse(f, events=("end",), tag=NS + "row")
-            for _, row in context:
-                numero_linha = int(row.get("r") or 0)
-                if numero_linha <= 1:
-                    row.clear()
-                    continue
-                vals = {}
-                for cell in row.findall(NS + "c"):
-                    col = _col(cell.get("r", ""))
-                    if col in {"B", "C", "I", "O"}:
-                        vals[col] = _valor_cell(cell, strings)
-                remessa = texto(vals.get("B", ""))
-                if len(remessa) >= 8 and num_pedidos(vals.get("C", "")) > 0:
-                    com_remessa_e_pedidos += 1
-                if aging_sem_mov(vals.get("O", "")) is not None:
-                    validos += 1
-                if norm_codigo(vals.get("I", "")):
-                    com_codigo += 1
-                lidas += 1
-                row.clear()
-                while row.getprevious() is not None:
-                    del row.getparent()[0]
-                if lidas >= 120:
-                    break
-
-        if (
-            lidas >= 10
-            and validos >= max(3, int(lidas * 0.15))
-            and com_codigo >= max(3, int(lidas * 0.50))
-            and com_remessa_e_pedidos >= max(3, int(lidas * 0.15))
-        ):
-            return sheet, 1, {
-                "remessa": "B", "pedidos": "C", "base_codigo": "I", "base_nome": "J",
-                "motivo_1": "K", "aging_label": "O", "motivo_2": "T",
-            }
-    return None
-
-
-
-def _qualidade_layout_sem_mov(
-    z: zipfile.ZipFile,
-    sheet: str,
-    strings: list[str],
-    cab_linha: int,
-    mapa: dict[str, str],
-    limite: int = 160,
-) -> tuple[int, int, int, int, int]:
-    """Pontua a ABA pelos registros reais, não pelo total de cabeçalhos.
-
-    Tabelas dinâmicas e resumos frequentemente contêm os mesmos cabeçalhos
-    da lista principal, mas poucos registros e nenhuma contagem válida de pedidos.
-    """
-    importantes = {mapa[k] for k in ("remessa", "pedidos", "base_codigo", "aging_label")
-                   if k in mapa}
-    linhas = validas = pedidos_validos = remessas_validas = aging_validos = 0
-    with z.open(sheet) as f:
+def _ler_amostra_sem_mov(z, aba, strings, max_linhas=100):
+    cabecalho = {}
+    completas = 0
+    total = 0
+    colunas = set(SEM_MOV_COLUNAS.values())
+    with z.open(aba) as f:
         for _, row in etree.iterparse(f, events=("end",), tag=NS + "row"):
             nr = int(row.get("r") or 0)
-            if nr <= cab_linha:
-                row.clear()
-                continue
-            campos = {}
+            dados = {}
             for cell in row.findall(NS + "c"):
                 col = _col(cell.get("r", ""))
-                if col in importantes:
-                    campos[col] = _valor_cell(cell, strings)
-            if not campos:
-                row.clear()
-                continue
-            linhas += 1
-            remessa = texto(campos.get(mapa.get("remessa", "")))
-            pedidos = num_pedidos(campos.get(mapa.get("pedidos", "")))
-            base = norm_codigo(campos.get(mapa.get("base_codigo", "")))
-            aging = aging_sem_mov(campos.get(mapa.get("aging_label", "")))
-            rem_ok = len(remessa) >= 8 and any(c.isdigit() for c in remessa)
-            if rem_ok:
-                remessas_validas += 1
-            if pedidos > 0:
-                pedidos_validos += 1
-            if aging is not None:
-                aging_validos += 1
-            if rem_ok and pedidos > 0 and base and aging is not None:
-                validas += 1
+                if col in colunas:
+                    dados[col] = _valor_cell(cell, strings)
+            if nr == 1:
+                cabecalho = {x: normalizar(y) for x, y in dados.items()}
+            elif nr > 1 and dados:
+                total += 1
+                codigo_remessa = texto(dados.get("B"))
+                unidade = texto(dados.get("V"))
+                data_ok = _excel_ou_texto_para_datetime(dados.get("A")) is not None
+                n_ok = aging_sem_mov(dados.get("N")) is not None
+                m_ok = _excel_ou_texto_para_datetime(dados.get("M")) is not None
+                if len(codigo_remessa) >= 8 and unidade and data_ok and (n_ok or m_ok):
+                    completas += 1
             row.clear()
             while row.getprevious() is not None:
                 del row.getparent()[0]
-            if linhas >= limite:
+            if nr >= max_linhas + 1:
                 break
-    return validas, pedidos_validos, remessas_validas, aging_validos, linhas
+    return cabecalho, completas, total
+
+
+def _checar_cabecalhos_sem_mov(cab, arquivo, aba):
+    a = cab.get("A", "")
+    b = cab.get("B", "")
+    v = cab.get("V", "")
+    n = cab.get("N", "")
+    # N e coluna criada pelo usuario: pode ter cabecalho livre.
+    if (
+        "data" not in a or "remessa" not in b
+        or not ("respons" in v and ("unid" in v or "base" in v))
+    ):
+        raise ValueError(
+            f"{arquivo}: {aba} nao corresponde ao layout SEM MOV corrigido. "
+            f"Esperado A=Data, B=Numero da Remessa, V=Unidade Responsavel; "
+            f"encontrado A={a!r}, B={b!r}, V={v!r}. "
+            "NUNCA usar I/J ou C como alternativa."
+        )
+    if n and not any(x in n for x in ("dia", "aging", "sem mov", "parad", "tempo")):
+        # Aceita um titulo arbitrario da coluna N calculada; quem valida
+        # o conteudo real e a leitura amostral e o parse do aging.
+        print(f"  INFO {arquivo}: coluna N personalizada: {n!r}", flush=True)
 
 
 def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
-    """Localiza a aba bruta de Sem Mov e suas colunas por cabeçalho/conteúdo.
-
-    Isso suporta arquivos em que a primeira aba virou resumo/pivot e a base bruta
-    foi deslocada para outra worksheet, como ocorreu nas exportações mais novas.
-    """
-    antigo = _layout_sem_mov_posicional_conhecido(path)
-    if antigo is not None:
-        return antigo
-
-    candidatos: list[tuple[tuple[int, int, int, int, int], int, int, str, int, dict[str, str]]] = []
-
+    """Escolhe aba de detalhe com A/B/K/M/N/V; nunca usa C/I/J/O."""
+    candidatos = []
+    erros = []
     with zipfile.ZipFile(path) as z:
         strings = _shared_strings(z)
-        for sheet in _sheet_paths(z):
-            with z.open(sheet) as f:
-                context = etree.iterparse(f, events=("end",), tag=NS + "row")
-                for _, row in context:
-                    numero_linha = int(row.get("r") or 0)
-                    if numero_linha > 20:
-                        row.clear()
-                        break
-
-                    mapa: dict[str, str] = {}
-                    prioridades: dict[str, int] = {}
-                    for cell in row.findall(NS + "c"):
-                        col = _col(cell.get("r", ""))
-                        valor = _valor_cell(cell, strings)
-                        campo = _campo_sem_mov_por_cabecalho(valor)
-                        # A data do snapshot só pode ser a coluna A intitulada
-                        # Data. Nos arquivos antigos existem outras colunas
-                        # Data (última operação, expedição etc.) que NÃO são
-                        # referência do relatório.
-                        if campo == "data_operacional" and col != "A":
-                            continue
-                        if campo:
-                            prioridade = _prioridade_coluna_sem_mov(campo, valor)
-                            if prioridade > prioridades.get(campo, -1):
-                                mapa[campo] = col
-                                prioridades[campo] = prioridade
-
-                    base_minima = {"remessa", "pedidos", "base_codigo"}
-                    if base_minima.issubset(mapa):
-                        if "aging_label" not in mapa:
-                            aging_col = _achar_coluna_aging_sem_mov(
-                                z, sheet, strings, numero_linha, set(mapa.values())
-                            )
-                            if aging_col:
-                                mapa["aging_label"] = aging_col
-
-                        if "aging_label" in mapa:
-                            tamanho_xml = z.getinfo(sheet).file_size
-                            qualidade = _qualidade_layout_sem_mov(
-                                z, sheet, strings, numero_linha, mapa
-                            )
-                            score = len(mapa)
-                            candidatos.append(
-                                (qualidade, tamanho_xml, score, sheet, numero_linha, mapa)
-                            )
-                            row.clear()
-                            break
-
-                    row.clear()
-                    while row.getprevious() is not None:
-                        del row.getparent()[0]
-
-    if candidatos:
-        # Prioriza dados reais (pedidos/remessas/Aging), não cabeçalho de pivot.
-        qualidade, _, _, sheet, numero_linha, mapa = max(
-            candidatos, key=lambda x: (x[0][0], x[0][1], x[0][2], x[1], x[2])
+        for aba in _sheet_paths(z):
+            cab, completas, total = _ler_amostra_sem_mov(z, aba, strings)
+            try:
+                _checar_cabecalhos_sem_mov(cab, path.name, aba)
+            except ValueError as exc:
+                erros.append(str(exc))
+                continue
+            if total and completas >= max(1, int(total * 0.1)):
+                candidatos.append((completas, z.getinfo(aba).file_size, aba))
+    if not candidatos:
+        raise ValueError(
+            f"{path.name}: nao encontrei aba com layout A/B/K/M/N/V. "
+            "Verifique se N e V existem e se a coluna V se chama Unidade Responsavel. "
+            + " | ".join(erros[:3])
         )
-        if qualidade[0] < 3 or qualidade[1] < 3:
-            raise ValueError(
-                f"{path.name}: nenhuma aba com lista de Sem Mov confiável. "
-                f"Melhor candidato {sheet} teve {qualidade[0]} registros completos "
-                f"e {qualidade[1]} pedidos positivos em {qualidade[4]} linhas."
-            )
-        return sheet, numero_linha, mapa
+    _, _, aba = max(candidatos)
+    return aba, 1, dict(SEM_MOV_COLUNAS)
 
-    # Compatibilidade garantida com o layout antigo conhecido por posição.
-    with zipfile.ZipFile(path) as z:
-        sheets = _sheet_paths(z)
-        if sheets:
-            return sheets[0], 1, {
-                "remessa": "B", "pedidos": "C", "base_codigo": "I", "base_nome": "J",
-                "motivo_1": "K", "aging_label": "O", "motivo_2": "T",
-            }
 
-    raise ValueError(f"{path.name}: não encontrei nenhuma aba válida de Sem Mov.")
+def resolver_unidade_sem_mov(valor, gestao):
+    """PROCV estrito por codigo ou nome da Unidade Responsavel (coluna V).
 
+    Codigo/nome inexistente ou ambiguo nao recebe S/C inventado.
+    Nunca se utiliza codigo/nome da base mais recente (I/J).
+    """
+    raw = texto(valor)
+    if not raw:
+        return "", ""
+    codigo = norm_codigo(raw)
+    if codigo in gestao:
+        return codigo, texto(gestao[codigo].get("base_nome_gestao")) or raw
+
+    # Unidade pode vir como '961417 - PMW 005-TO'.
+    encontrados = {
+        c for c in re.findall(r"(?<!\d)\d{5,8}(?!\d)", raw) if c in gestao
+    }
+    if len(encontrados) == 1:
+        cod = next(iter(encontrados))
+        return cod, texto(gestao[cod].get("base_nome_gestao")) or raw
+    if len(encontrados) > 1:
+        raise ValueError(f"Unidade Responsavel ambigua na coluna V: {raw!r}")
+
+    # Outra forma do JMS: somente nome da unidade, sem codigo numerico.
+    nome = normalizar(raw)
+    candidatos = {
+        cod for cod, g in gestao.items()
+        if nome and normalizar(g.get("base_nome_gestao")) == nome
+    }
+    if len(candidatos) == 1:
+        cod = next(iter(candidatos))
+        return cod, texto(gestao[cod].get("base_nome_gestao")) or raw
+    if len(candidatos) > 1:
+        raise ValueError(
+            f"Unidade Responsavel com nome duplicado na Gestao: {raw!r}. "
+            "Corrija a gestao para evitar atribuir ao S/C errado."
+        )
+    # Fora da Gestao: nao infere responsabilidade a partir de I/J.
+    # O valor original V fica no nome para auditoria.
+    return "", raw
+
+
+def _data_br_sem_mov(valor):
+    """Datas da coluna M: Excel serial, ISO ou texto brasileiro DD/MM/AAAA."""
+    s = texto(valor)
+    if not s:
+        return None
+    for fmt in ("%d/%m/%Y", "%d/%m/%Y %H:%M:%S", "%Y-%m-%d", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    dt = _excel_ou_texto_para_datetime(valor)
+    return dt.date() if dt is not None else None
 
 def mapear_abas_sem_mov(path: Path) -> dict[str, list[str]]:
     """Descobre datas operacionais em TODAS as linhas de TODAS as worksheets.
