@@ -37,7 +37,7 @@ RET_DIR = DADOS / "retidos"
 RELATORIOS = DADOS / "relatorios_outlet"
 CONTROLE = DADOS / "controle_importacao_tres_fontes.json"
 TIPOS = ("sem_mov", "retidos", "outlet")
-SEM_MOV_LAYOUT_VERSION = "A_B_K_M_N_V_UNICO_20261203"
+SEM_MOV_LAYOUT_VERSION = "A_B_K_M_N_U_UNICO_20261203"
 
 
 def tipo_arquivo(path: Path) -> str | None:
@@ -385,21 +385,21 @@ def main() -> None:
                 if tipo == "sem_mov" and sem_gestao == linhas:
                     raise RuntimeError(
                         f"Sem Mov {dia}: NENHUMA remessa foi vinculada a "
-                        "gestao pela Unidade Responsavel V. "
+                        "gestao pela Unidade Responsavel U. "
                         "Corrija o PROCV/gestao antes de importar."
                     )
                 if args.dry_run:
                     continue
 
                 # Sem Mov: jamais fazer UPSERT sobre linhas antigas de I/J,
-                # pois os registros teriam novas chaves base_codigo (V).
+                # pois os registros teriam novas chaves base_codigo (U).
                 # Um reenvio por cima misturaria ambas atribuicoes.
                 if tipo == "sem_mov":
                     existentes = db_contagem(session, tipo, dia)
                     if existentes:
                         raise RuntimeError(
                             f"Sem Mov {dia}: existem {existentes:,} registros "
-                            "no PostgreSQL. Nao sobrescrever com V: primeiro "
+                            "no PostgreSQL. Nao sobrescrever com U: primeiro "
                             "use preparar_recarga_sem_mov.py para backup e "
                             "exclusao SOMENTE deste indicador."
                         )
