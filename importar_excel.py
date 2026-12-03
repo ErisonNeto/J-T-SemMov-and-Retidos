@@ -553,13 +553,9 @@ def _mapear_abas_sem_mov_cache(
                             for col in colunas_criticas
                         }
                         if cabecalho.get("A") not in nomes_data:
-                            if len(abas) == 1:
-                                # Compatibilidade com exportacao antiga de
-                                # aba unica e sem coluna Data confiavel.
-                                dia = data_referencia(path, "sem_mov")
-                                return {dia.isoformat(): [principal]}
                             raise ValueError(
-                                f"{path.name}: {aba} sem cabecalho Data na coluna A."
+                                f"{path.name}: {aba} sem Data do relatorio na "
+                                "coluna A. Layout antigo bloqueado."
                             )
                         _checar_cabecalhos_sem_mov(
                             cabecalho, path.name, aba
@@ -1024,14 +1020,13 @@ def detectar_indicador(path: Path) -> str:
     if _eh_subpath(path, SEM_DIR) or any("sem_mov" in p or "sem mov" in p for p in pais_proximos):
         return "sem_mov"
 
-    # Fallback pela assinatura do Aging nas primeiras linhas do layout antigo.
-    for i, r in enumerate(iter_xlsx(path, {"O", "V"})):
-        if aging_sem_mov(r.get("O", "")) is not None:
-            return "sem_mov"
-        if aging_retidos(r.get("V", "")) is not None:
-            return "retidos"
-        if i >= 100:
-            break
+    # So identifica Sem Mov desconhecido se o layout NOVO A/B/K/M/N/V
+    # estiver presente; jamais usa Aging antigo da coluna O.
+    try:
+        localizar_layout_sem_mov(path)
+        return "sem_mov"
+    except ValueError:
+        pass
     raise ValueError(f"Não consegui identificar se o arquivo é SEM MOV ou RETIDOS: {path.name}")
 
 
@@ -1045,6 +1040,7 @@ def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iter
     - N: dias sem movimento, fonte prioritaria do aging
     - V: unidade responsavel, PROCV na Gestao Orlean
     """
+    unidades_cache = {}
     for r in iter_sem_mov_layout(path, data_ref):
         remessa = texto(r.get("remessa"))
         if not remessa or len(remessa) < 8:
@@ -1089,7 +1085,9 @@ def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iter
             raise ValueError(
                 f"{path.name}: remessa {remessa} sem Unidade Responsavel V."
             )
-        codigo, nome_base = resolver_unidade_sem_mov(unidade, gestao)
+        if unidade not in unidades_cache:
+            unidades_cache[unidade] = resolver_unidade_sem_mov(unidade, gestao)
+        codigo, nome_base = unidades_cache[unidade]
         g = gestao.get(codigo, {})
         yield {
             "indicador": "sem_mov",
