@@ -685,18 +685,26 @@ def iter_sem_mov_layout(
 
 
 
-RETIDOS_ALIASES = {
-    "remessa": {"numero da remessa", "remessa"},
-    "pedidos": {"pedidos"},
-    "base_nome": {"nome da base de entrega"},
-    "base_codigo": {"codigo da base de entrega"},
-    "coordenador_fonte": {"coordenador", "coordenador/supervisor", "supervisor"},
-    "regional_fonte": {"nome da regional"},
-    "aging_label": {"tempo de retencao"},
-    "aging_dias": {"dias retido", "dias retidos"},
-    "motivo_1": {"tipos de problemas de primeiro nivel"},
-    "motivo_2": {"tipos de problemas de segundo nivel"},
-    "data_inicio_retencao": {"data"},
+# RETIDOS JMS 2026: A e a remessa; B NAO e a quantidade.
+# N e a DATA PREVISTA (base de calculo dos dias em atraso).
+# U e V sao niveis separados de problemas, preservados em motivo.
+RETIDOS_COLUNAS = {
+    "remessa": "A",
+    "base_nome": "C",
+    "base_codigo": "D",
+    "data_prevista_entrega": "N",
+    "motivo_1": "U",
+    "motivo_2": "V",
+}
+RETIDOS_CABECALHOS = {
+    "A": "numero da remessa",
+    "C": "nome da base de entrega",
+    "D": "codigo da base de entrega",
+    "N": "data prevista de entrega",
+    "U": "tipos de problemas de primeiro nivel",
+    "V": "tipos de problemas de segundo nivel",
+}
+RETIDOS_HORARIOS = {
     "horario_coleta": {"horario de coleta"},
     "horario_expedicao": {"horario de expedicao do sc"},
     "horario_recebimento": {"horario de recebimento na base"},
@@ -705,61 +713,101 @@ RETIDOS_ALIASES = {
     "data_devolucao": {"data de devolucao"},
 }
 
-RETIDOS_OBRIGATORIOS = {"remessa", "pedidos", "base_nome", "base_codigo", "aging_label"}
-
 
 def localizar_layout_retidos(path: Path) -> tuple[str, int, dict[str, str]]:
-    """Localiza a worksheet bruta e as colunas pelo texto do cabeçalho.
-
-    Há arquivos em que uma aba de detalhe/pivot também contém os mesmos
-    cabeçalhos. Nesses casos escolhemos a worksheet de maior tamanho, que é a
-    base bruta completa.
-    """
-    candidatos: list[tuple[int, str, int, dict[str, str]]] = []
-
+    """Verifica obrigatoriamente A/C/D/N/U/V; nao usa B nem X."""
+    candidatos = []
     with zipfile.ZipFile(path) as z:
         strings = _shared_strings(z)
         for sheet in _sheet_paths(z):
             with z.open(sheet) as f:
-                context = etree.iterparse(f, events=("end",), tag=NS + "row")
-                for _, row in context:
-                    numero_linha = int(row.get("r") or 0)
-                    if numero_linha > 15:
+                for _, row in etree.iterparse(f, events=("end",), tag=NS + "row"):
+                    nr = int(row.get("r") or 0)
+                    if nr > 15:
                         row.clear()
                         break
-
-                    cab_por_col: dict[str, str] = {}
+                    colunas = {}
                     for cell in row.findall(NS + "c"):
                         col = _col(cell.get("r", ""))
-                        val = normalizar(_valor_cell(cell, strings))
-                        if col and val:
-                            cab_por_col[col] = val
-
-                    mapa: dict[str, str] = {}
-                    for campo, aliases in RETIDOS_ALIASES.items():
-                        for col, cab in cab_por_col.items():
-                            if cab in aliases:
-                                mapa[campo] = col
-                                break
-
-                    if RETIDOS_OBRIGATORIOS.issubset(mapa):
-                        tamanho_xml = z.getinfo(sheet).file_size
-                        candidatos.append((tamanho_xml, sheet, numero_linha, mapa))
+                        valor = normalizar(_valor_cell(cell, strings))
+                        if col and valor:
+                            colunas[col] = valor
+                    if all(
+                        colunas.get(col) == esperado
+                        for col, esperado in RETIDOS_CABECALHOS.items()
+                    ):
+                        mapa = dict(RETIDOS_COLUNAS)
+                        for campo, aliases in RETIDOS_HORARIOS.items():
+                            for coluna, cab in colunas.items():
+                                if cab in aliases:
+                                    mapa[campo] = coluna
+                                    break
+                        candidatos.append((z.getinfo(sheet).file_size, sheet, nr, mapa))
                         row.clear()
                         break
-
                     row.clear()
                     while row.getprevious() is not None:
                         del row.getparent()[0]
+    if not candidatos:
+        raise ValueError(
+            f"{path.name}: layout RETIDOS invalido. "
+            "Esperado A=Remessa, C=Nome Base, D=Codigo Base, "
+            "N=Data Prevista, U=Problema nivel 1, V=Problema nivel 2. "
+            "Colunas B (Pedidos) e X (Tempo de retencao) NAO sao usadas."
+        )
+    _, sheet, nr, mapa = max(candidatos)
+    return sheet, nr, mapa
 
-    if candidatos:
-        _, sheet, numero_linha, mapa = max(candidatos, key=lambda x: x[0])
-        return sheet, numero_linha, mapa
 
-    raise ValueError(
-        f"{path.name}: não encontrei a aba bruta de Retidos. "
-        "Esperava Remessa, Pedidos, Base, Código da Base e Tempo de retenção."
-    )
+def _data_prevista_retidos(valor):
+    """N pode ser serial de data/hora Excel, texto ISO ou DD/MM/AAAA."""
+    bruto = texto(valor)
+    if not bruto:
+        return None
+    for fmt in ("%d/%m/%Y", "%d/%m/%Y %H:%M:%S",
+                "%Y-%m-%d", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return datetime.strptime(bruto, fmt).date()
+        except ValueError:
+            pass
+    dt = _excel_ou_texto_para_datetime(valor)
+    return dt.date() if dt is not None else None
+
+
+def _indice_nomes_gestao(gestao):
+    indice = {}
+    for codigo, item in gestao.items():
+        nome = normalizar(item.get("base_nome_gestao"))
+        if nome:
+            indice.setdefault(nome, set()).add(codigo)
+    return indice
+
+
+def resolver_base_retidos(codigo_original, nome_original, gestao, indice):
+    """PROCV D e conferencia C; nunca adivinha S/C ou usa dados da fonte."""
+    codigo = norm_codigo(codigo_original)
+    nome = texto(nome_original)
+    encontrados_nome = indice.get(normalizar(nome), set())
+    if codigo and codigo in gestao:
+        if encontrados_nome and codigo not in encontrados_nome:
+            raise ValueError(
+                f"RETIDOS: C ({nome}) aponta outra base que D ({codigo}). "
+                "Nao atribuir um S/C incorreto."
+            )
+        return codigo, nome or texto(gestao[codigo].get("base_nome_gestao"))
+    if codigo:
+        # Base nacional fora da Gestao; nao usar nome C para anular um D
+        # explicito. O dashboard usa apenas bases publicadas do Orlean.
+        return codigo, nome
+    if len(encontrados_nome) == 1:
+        correto = next(iter(encontrados_nome))
+        return correto, texto(gestao[correto].get("base_nome_gestao")) or nome
+    if len(encontrados_nome) > 1:
+        raise ValueError(
+            f"RETIDOS: nome C duplicado na Gestao: {nome!r}. "
+            "Corrigir o cadastro antes de importar."
+        )
+    return "", nome
 
 
 def iter_retidos_layout(path: Path) -> Iterator[dict]:
