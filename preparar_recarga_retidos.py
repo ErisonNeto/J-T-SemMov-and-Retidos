@@ -2,7 +2,7 @@
 r"""Prepara recarga SEGURA exclusivamente de Retidos, em datas especificas.
 
 Apenas indicador retidos de public.sem_mov_retidos_detalhe sera excluido,
-DEPOIS de gerar backup CSV.GZ e checar contagem. Retidos, Outlet e outros
+DEPOIS de gerar backup CSV.GZ e checar contagem. Sem Mov, Outlet e outros
 indicadores nao sao alterados. Limpa APENAS checkpoints retidos nas datas.
 
 Uso:
@@ -163,7 +163,7 @@ def main():
     print(f"EXCLUSAO CONFIRMADA: {esperado:,} registros do indicador retidos.")
     print("SEM MOV E OUTLET PRESERVADOS. CHECKPOINTS RETIDOS REABERTOS.")
     print("Backup em:", pasta)
-    print("Pode executar o importador com os XLSX corrigidos A/B/K/M/N/V.")
+    print("Pode executar o importador com os XLSX corrigidos A/C/D/N/U/V.")
 
 
 if __name__ == "__main__":
