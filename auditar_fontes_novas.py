@@ -202,6 +202,12 @@ def auditar_arquivo(path, conn, nome_exibicao=None):
                 numero = v["remessa"]
                 result["linhas"] += 1
                 lidas_aba += 1
+                if result["linhas"] % 100000 == 0:
+                    print(
+                        f"    PROGRESSO {nome_exibicao}: "
+                        f"{result['linhas']:,} linhas conferidas...",
+                        flush=True,
+                    )
                 if not numero:
                     result["remessas_vazias"] += 1
                     continue
