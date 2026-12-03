@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""Prepara recarga SEGURA exclusivamente de Retidos, em datas especificas.
 
-Apenas o indicador retidos de public.retidos_retidos_detalhe sera excluido,
+Apenas indicador retidos de public.sem_mov_retidos_detalhe sera excluido,
 DEPOIS de gerar backup CSV.GZ e checar contagem. Retidos, Outlet e outros
 indicadores nao sao alterados. Limpa APENAS checkpoints retidos nas datas.
 
@@ -26,7 +26,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 CONTROL = ROOT / "dados" / "controle_importacao_tres_fontes.json"
-TABLE = "public.retidos_retidos_detalhe"
+TABLE = "public.sem_mov_retidos_detalhe"
 FILTRO = "indicador = 'retidos' AND data >= %s::date AND data <= %s::date"
 
 
@@ -95,7 +95,7 @@ def main():
             antes = contagens(cur, args.inicio, args.fim)
             print("BANCO:", db, "USUARIO:", user)
             print("PERIODO:", args.inicio, "a", args.fim)
-            print("INDICADOR EXCLUSIVO: retidos (NAO altera retidos/outlet)")
+            print("INDICADOR EXCLUSIVO: retidos (NAO altera sem_mov/outlet)")
             for dia in sorted(dias):
                 print(f"  {dia}: {antes.get(dia, 0):,} registros Retidos")
             esperado = sum(antes.values())
@@ -161,7 +161,7 @@ def main():
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp.replace(CONTROL)
     print(f"EXCLUSAO CONFIRMADA: {esperado:,} registros do indicador retidos.")
-    print("RETIDOS E OUTLET PRESERVADOS. CHECKPOINTS RETIDOS REABERTOS.")
+    print("SEM MOV E OUTLET PRESERVADOS. CHECKPOINTS RETIDOS REABERTOS.")
     print("Backup em:", pasta)
     print("Pode executar o importador com os XLSX corrigidos A/B/K/M/N/V.")
 
