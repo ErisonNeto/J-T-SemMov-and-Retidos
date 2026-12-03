@@ -105,7 +105,8 @@ def ler_contagens_auditoria():
 
 def plano(entrada, grupos, inicio, audit, mostrar=True):
     """Datas propostas para Retidos = ordenacao dos NOMES, nunca timestamp."""
-    limite = inicio + timedelta(days=9)
+    dias_cobertos = max(10, len(grupos['retidos']))
+    limite = inicio + timedelta(days=dias_cobertos - 1)
     mapeamento = {}
     for ind, arquivos in grupos.items():
         for i, path in enumerate(arquivos):
@@ -194,7 +195,7 @@ def fonte_xlsx(path, ind):
         raise ValueError(f"Nenhuma aba valida de {ind} em {path.name}")
 
 
-def montar_registro(ind, row, aba, numero, arquivo, inicio, dia_retidos):
+def montar_registro(ind, row, aba, numero, arquivo, inicio, dia_retidos, dias_cobertos=10):
     bruto = {k: str(v) for k, v in row.items() if v is not None and str(v).strip()}
     if ind == "sem_mov":
         dia = data_iso(row.get("A"))
@@ -202,7 +203,7 @@ def montar_registro(ind, row, aba, numero, arquivo, inicio, dia_retidos):
             raise ValueError(
                 f"{arquivo}:{aba}:{numero}: data operacional A invalida: {row.get('A')!r}"
             )
-        if not inicio <= dia <= inicio + timedelta(days=9):
+        if not inicio <= dia <= inicio + timedelta(days=dias_cobertos - 1):
             raise ValueError(f"{arquivo}:{numero}: data A {dia} fora da faixa")
         remessa = normalizar_numero(row.get("B"))
         unidade = str(row.get("U") or "").strip()
@@ -287,7 +288,7 @@ def consultar_carga(conn, indicador, arquivo):
         return cur.fetchone()
 
 
-def importar_arquivo(conn, ind, arquivo, entrada, inicio, dia_retidos, audit):
+def importar_arquivo(conn, ind, arquivo, entrada, inicio, dia_retidos, audit, dias_cobertos=10):
     nome = arquivo.name
     st = arquivo.stat()
     anterior = consultar_carga(conn, ind, nome)
@@ -320,7 +321,8 @@ def importar_arquivo(conn, ind, arquivo, entrada, inicio, dia_retidos, audit):
             ) as copy:
                 for aba, numero, row in fonte_xlsx(arquivo, ind):
                     valor, sem_age = montar_registro(
-                        ind, row, aba, numero, nome, inicio, dia_retidos
+                        ind, row, aba, numero, nome, inicio, dia_retidos,
+                        dias_cobertos
                     )
                     if not valor[1] or len(valor[1]) < 8:
                         raise ValueError(
@@ -412,6 +414,7 @@ def main():
     )
     audit = ler_contagens_auditoria()
     datas = plano(entrada, selecionados, inicio, audit)
+    dias_cobertos = max(10, len(selecionados['retidos']))
     if not args.aplicar:
         print("PLANEJAMENTO CONCLUIDO. Nenhuma planilha foi relida.")
         print("Nenhuma conexao ao PostgreSQL. Use --aplicar para importar.")
@@ -431,7 +434,7 @@ def main():
                 print(f"INICIANDO {ind}/{path.name}", flush=True)
                 importar_arquivo(
                     conn, ind, path, entrada, inicio,
-                    datas[(ind, path.name)], audit,
+                    datas[(ind, path.name)], audit, dias_cobertos,
                 )
         resumo_final(conn)
     print("RECONSTRUCAO INCREMENTAL FINALIZADA NO SCHEMA NOVO.")
