@@ -390,7 +390,11 @@ def carregar_indicadores(session, volume):
     campos = ["data", "base_codigo", "indicador", "pedidos"]
     rows = consulta(session, """
         SELECT data::text AS data, base_codigo, indicador,
-               SUM(COALESCE(pedidos, 0))::bigint AS pedidos
+               CASE WHEN indicador = 'sem_mov' THEN
+                   COUNT(DISTINCT NULLIF(BTRIM(remessa), ''))
+                   FILTER (WHERE COALESCE(pedidos, 0) > 0)::bigint
+               ELSE SUM(COALESCE(pedidos, 0))::bigint
+               END AS pedidos
         FROM public.sem_mov_retidos_detalhe
         WHERE data >= %s::date AND data <= %s::date
           AND base_codigo = ANY(%s::text[])
