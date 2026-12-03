@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Exporta remessas de Sem Mov e Retidos de um S/C com aging >4 dias.
+r"""Exporta remessas de Sem Mov e Retidos de um S/C com aging >=4 dias.
 
 Somente leitura no PostgreSQL da VM. Nao atualiza registros, checkpoints,
 nem depende das planilhas JMS locais. Resultado em XLSX no PC J&T.
@@ -28,10 +28,29 @@ HEADERS = [
     "Data", "Indicador", "Remessa", "Pedidos", "Codigo base", "Nome base",
     "S/C no registro", "S/C gestao atual", "R/M no registro",
     "R/M gestao atual", "UF", "Regional", "Aging original", "Aging dias",
-    "Aging >4 dias", "Faixa aging", "Motivo", "Arquivo origem",
+    "Aging 4+ dias", "Faixa aging", "Motivo", "Arquivo origem",
     "Criterio de vinculo com S/C",
 ]
 MAX_DATA_ROWS = 1048575
+
+# Espelha o filtro aplicado pelo dashboard em arquivos.py, inclusive a
+# regra temporal: nao exclui snapshots anteriores ao fechamento.
+FILTRO_ARBITRAGENS = """
+AND NOT EXISTS (
+    SELECT 1
+    FROM public.jt_arbitragem_ocorrencias AS a
+    WHERE a.remessa = d.remessa
+      AND NULLIF(BTRIM(a.remessa), '') IS NOT NULL
+      AND a.tipo IN ('Avaria', 'Extravio', 'PNR')
+      AND UPPER(BTRIM(COALESCE(a.status, ''))) IN (
+          'PROCESSO ENCERRADO', 'ARBITRAGEM FINALIZADA'
+      )
+      AND (
+          NULLIF(LEFT(BTRIM(a.fechada_em::text), 10), '')::date <= d.data::date
+          OR NULLIF(BTRIM(a.fechada_em::text), '') IS NULL
+      )
+)
+"""
 
 
 def conectar():
@@ -57,25 +76,32 @@ def faixa(aging):
     if aging is None:
         return "Sem aging"
     n = int(aging)
-    return "0 dias" if n <= 0 else f"{n} dia(s)" if n <= 4 else "Acima de 4 dias"
+    return "4 dias" if n == 4 else "5 a 10 dias" if 5 <= n <= 10 else "Acima de 10 dias" if n > 10 else "Menos de 4 dias"
 
 
 def novo_agregado():
     return {
         "linhas": 0, "pedidos": 0, "pedidos_mais3": 0,
-        "remessas": set(), "remessas_mais3": set()
+        "remessas": set(), "remessas_mais3": set(),
+        "pedidos_acima10": 0, "remessas_acima10": set()
     }
 
 
 def atualizar(agg, remessa, pedidos, aging):
     agg["linhas"] += 1
     agg["pedidos"] += pedidos
-    if remessa:
+    # Mesma regra de COUNT(DISTINCT remessa) no dashboard:
+    # somente remessas com pedidos > 0 entram na contagem de unicos.
+    if pedidos > 0 and remessa:
         agg["remessas"].add(remessa)
-    if aging is not None and int(aging) > 4:
+    if aging is not None and int(aging) >= 4:
         agg["pedidos_mais3"] += pedidos
-        if remessa:
+        if pedidos > 0 and remessa:
             agg["remessas_mais3"].add(remessa)
+    if aging is not None and int(aging) > 10:
+        agg["pedidos_acima10"] += pedidos
+        if pedidos > 0 and remessa:
+            agg["remessas_acima10"].add(remessa)
 
 
 def resumo(agg):
@@ -101,7 +127,7 @@ def main():
     like = "%" + nome + "%"
     slug = re.sub(r"[^a-zA-Z0-9]+", "_", nome).strip("_")
     saida = EXPORTS / (
-        f"{slug}_SemMov_Retidos_Acima4dias_{inicio.isoformat()}_a_{fim.isoformat()}.xlsx"
+        f"{slug}_SemMov_Retidos_4dias_ou_mais_{inicio.isoformat()}_a_{fim.isoformat()}.xlsx"
     )
     if saida.exists():
         raise RuntimeError(
@@ -128,6 +154,8 @@ def main():
 
     diarios = defaultdict(novo_agregado)
     bases_dia = defaultdict(novo_agregado)
+    semana = defaultdict(novo_agregado)
+    bases_semana = defaultdict(novo_agregado)
     encontrados = 0
 
     with conectar() as conn:
@@ -161,21 +189,21 @@ def main():
             }
 
             print(f"BANCO: {banco} | S/C buscado: {nome}")
-            print(f"PERIODO: {inicio} a {fim} | FILTRO: aging > 4 dias (5+)")
+            print(f"PERIODO: {inicio} a {fim} | FILTRO: aging >= 4 dias (4+)")
             print(f"BASES NA GESTAO ATUAL DO S/C: {len(bases_jadson)}")
             for cod in sorted(bases_jadson):
                 g = gestao[cod]
                 print(f"  {cod} | {normal(g['base_nome'])} | {normal(g['sc'])}")
 
-            cur.execute("""
-                SELECT data::date::text AS dia, indicador,
+            cur.execute(f"""
+                SELECT d.data::date::text AS dia, d.indicador,
                        COUNT(*)::bigint AS linhas
-                FROM public.sem_mov_retidos_detalhe
-                WHERE data >= %s::date AND data <= %s::date
-                  AND indicador IN ('sem_mov', 'retidos')
-                  AND (COALESCE(rm, '') ILIKE '%%ORLEAN%%'
-                       OR base_codigo::text = ANY(%s::text[]))
-                GROUP BY data::date, indicador
+                FROM public.sem_mov_retidos_detalhe AS d
+                WHERE d.data >= %s::date AND d.data <= %s::date
+                  AND d.indicador IN ('sem_mov', 'retidos')
+                  AND d.base_codigo::text = ANY(%s::text[])
+                  {FILTRO_ARBITRAGENS}
+                GROUP BY d.data::date, d.indicador
             """, (inicio, fim, list(orlean)))
             cobertura = {
                 (r["dia"], r["indicador"]): int(r["linhas"])
@@ -185,7 +213,7 @@ def main():
         # Cursor de servidor: sem carregar todas as remessas em memoria.
         with conn.cursor(name="exportacao_sc_remessas") as cur:
             cur.itersize = 4000
-            cur.execute("""
+            cur.execute(f"""
                 SELECT d.data::date::text AS dia, d.indicador, d.remessa,
                        d.pedidos, d.base_codigo::text AS base_codigo,
                        d.base_nome, d.sc, d.rm, d.uf, d.regional,
@@ -194,17 +222,11 @@ def main():
                 FROM public.sem_mov_retidos_detalhe AS d
                 WHERE d.data >= %s::date AND d.data <= %s::date
                   AND d.indicador IN ('sem_mov', 'retidos')
-                  AND d.aging_valor > 4
-                  AND (
-                      COALESCE(d.sc, '') ILIKE %s
-                      OR d.base_codigo::text = ANY(%s::text[])
-                  )
-                  AND (
-                      COALESCE(d.rm, '') ILIKE '%%ORLEAN%%'
-                      OR d.base_codigo::text = ANY(%s::text[])
-                  )
+                  AND d.aging_valor >= 4
+                  AND d.base_codigo::text = ANY(%s::text[])
+                  {FILTRO_ARBITRAGENS}
                 ORDER BY d.indicador, d.data, d.base_codigo, d.remessa
-            """, (inicio, fim, like, list(bases_jadson), list(orlean)))
+            """, (inicio, fim, list(bases_jadson)))
             for r in cur:
                 tipo = r["indicador"]
                 cod = normal(r["base_codigo"])
@@ -215,9 +237,8 @@ def main():
                 atual = cod in bases_jadson
                 antigo = nome.casefold() in normal(r["sc"]).casefold()
                 criterio = (
-                    "Gestao atual e registro" if atual and antigo
-                    else "Gestao atual" if atual
-                    else "S/C registrado no snapshot"
+                    "Gestao atual e registro" if antigo
+                    else "Gestao atual (snapshot com S/C diferente)"
                 )
                 if folha_linhas[tipo] >= MAX_DATA_ROWS:
                     folha_num[tipo] += 1
@@ -230,13 +251,15 @@ def main():
                     normal(r["uf"]) or normal(g.get("uf")),
                     normal(r["regional"]),
                     normal(r["aging_label"]), aging,
-                    int(aging is not None and int(aging) > 4),
+                    int(aging is not None and int(aging) >= 4),
                     faixa(aging), normal(r["motivo"]), normal(r["arquivo"]),
                     criterio,
                 ])
                 folha_linhas[tipo] += 1
                 atualizar(diarios[(r["dia"], tipo)], remessa, pedidos, aging)
                 atualizar(bases_dia[(r["dia"], tipo, cod)], remessa, pedidos, aging)
+                atualizar(semana[tipo], remessa, pedidos, aging)
+                atualizar(bases_semana[(tipo, cod)], remessa, pedidos, aging)
                 encontrados += 1
 
     if encontrados == 0:
@@ -247,7 +270,7 @@ def main():
     ws = wb.create_sheet("Resumo_por_dia")
     ws.append([
         "Data", "Indicador", "Linhas", "Remessas unicas no dia",
-        "Pedidos acumulados", "Remessas aging >4", "Pedidos aging >4",
+        "Pedidos acumulados", "Remessas aging 4+", "Pedidos aging 4+",
         "Cobertura do indicador no banco",
     ])
     d = inicio
@@ -265,13 +288,48 @@ def main():
     ws.append([
         "Data", "Indicador", "Codigo base", "Nome base", "S/C atual",
         "Linhas", "Remessas unicas", "Pedidos",
-        "Remessas aging >3", "Pedidos aging >3",
+        "Remessas aging 4+", "Pedidos aging 4+",
     ])
     for (dia, tipo, cod), agg in sorted(bases_dia.items()):
         g = gestao.get(cod, {})
         ws.append([
             dia, tipo, cod, normal(g.get("base_nome")), normal(g.get("sc")),
             *resumo(agg),
+        ])
+
+    ws = wb.create_sheet("Resumo_semanal")
+    ws.append([
+        "Indicador", "Inicio", "Fim", "Linhas",
+        "Pacotes unicos na semana", "Pedidos acumulados na semana",
+        "Pacotes unicos acima de 10 dias", "Pedidos acima de 10 dias",
+        "Comparacao dashboard",
+    ])
+    for tipo in ("sem_mov", "retidos"):
+        agg = semana[tipo]
+        ws.append([
+            tipo, inicio.isoformat(), fim.isoformat(), agg["linhas"],
+            len(agg["remessas"]), agg["pedidos"],
+            len(agg["remessas_acima10"]), agg["pedidos_acima10"],
+            "4 dias ou mais; mesmas bases da Gestao atual e exclusoes de arbitragens",
+        ])
+        print(
+            f"RESUMO SEMANAL {tipo}: {agg['pedidos']:,} pedidos acumulados; "
+            f"{len(agg['remessas']):,} pacotes unicos; "
+            f"acima de 10 dias: {agg['pedidos_acima10']:,} pedidos"
+        )
+
+    ws = wb.create_sheet("Resumo_por_base_semana")
+    ws.append([
+        "Indicador", "Codigo base", "Nome base", "S/C gestao atual",
+        "Linhas", "Pacotes unicos na semana", "Pedidos acumulados na semana",
+        "Pacotes unicos acima de 10 dias", "Pedidos acima de 10 dias",
+    ])
+    for (tipo, cod), agg in sorted(bases_semana.items()):
+        g = gestao.get(cod, {})
+        ws.append([
+            tipo, cod, normal(g.get("base_nome")), normal(g.get("sc")),
+            agg["linhas"], len(agg["remessas"]), agg["pedidos"],
+            len(agg["remessas_acima10"]), agg["pedidos_acima10"],
         ])
 
     ws = wb.create_sheet("Bases_gestao_atual")
@@ -288,13 +346,13 @@ def main():
         ["Fonte", "PostgreSQL local; public.sem_mov_retidos_detalhe"],
         ["Periodo", f"{inicio} a {fim} (inclusive)"],
         ["Responsavel", nome],
-        ["Filtro", "Somente aging estritamente superior a 4 dias (5 dias ou mais)"],
-        ["Criterio", "S/C no snapshot OU base vinculada ao S/C na gestao atual"],
-        ["Regional", "Orlean no snapshot OU base da gestao atual Orlean"],
+        ["Filtro", "Somente aging maior ou igual a 4 dias (4, 5, 6, ...)"],
+        ["Criterio", "Bases vinculadas ao S/C na Gestao atual (igual ao dashboard)"],
+        ["Regional", "Bases Orlean na Gestao atual; exclui arbitragens finalizadas conforme dashboard"],
         ["Linhas", "Registros da fonte por dia; nao sao remessas unicas da semana"],
         ["Pedidos", "Soma da coluna pedidos; pode repetir entre snapshots diarios"],
-        ["Remessas unicas", "Distinct remessa por dia / indicador / base"],
-        ["Aging >4", "Somente 5 dias ou mais; 4 dias exatos nao entram; nao equivale a SLA vencido"],
+        ["Remessas unicas", "Distinct remessa com pedidos >0; resumo semanal distinto em todo o periodo"],
+        ["Aging 4+", "Inclui exatamente 4 dias, 5, 6, 7 etc; nao equivale a SLA vencido"],
         ["Cobertura", "Ausencia de snapshot regional nao significa zero operacional"],
         ["Alteracao no banco", "Nenhuma; transacao read-only"],
         ["Remessas totais exportadas", encontrados],
