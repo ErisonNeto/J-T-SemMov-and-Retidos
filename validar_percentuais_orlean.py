@@ -150,8 +150,9 @@ def main():
             cur.execute(
                 "SELECT data, unidade_responsavel, base_codigo, "
                 "COUNT(*)::bigint, "
-                "COUNT(*) FILTER (WHERE aging_dias >= 4)::bigint, "
-                "COUNT(*) FILTER (WHERE aging_dias IS NULL)::bigint "
+                "COUNT(*) FILTER (WHERE ultima_movimentacao IS NOT NULL "
+                "AND data - ultima_movimentacao >= 4)::bigint, "
+                "COUNT(*) FILTER (WHERE ultima_movimentacao IS NULL)::bigint "
                 "FROM jt_reconstrucao.sem_mov "
                 "WHERE data BETWEEN %s AND %s "
                 "GROUP BY data, unidade_responsavel, base_codigo",
