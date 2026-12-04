@@ -43,7 +43,8 @@ CREATE OR REPLACE VIEW jt_reconstrucao.previa_percentuais_volume AS
 WITH sm AS (
     SELECT data, base_codigo,
            COUNT(*)::bigint AS remessas_snapshot,
-           COUNT(*) FILTER (WHERE aging_dias > 3)::bigint AS remessas_4_mais
+           COUNT(*) FILTER (WHERE ultima_movimentacao IS NOT NULL
+              AND (data - ultima_movimentacao) > 3)::bigint AS remessas_4_mais
       FROM jt_reconstrucao.sem_mov
      WHERE base_codigo IS NOT NULL AND base_codigo <> ''
      GROUP BY data, base_codigo
