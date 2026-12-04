@@ -159,11 +159,13 @@ def main():
                 (data_inicio, data_fim)
             )
             sem_mov = defaultdict(lambda: [0, 0])
+            sem_datas_carregadas = set()
             pendencias = Counter()
             sem_mapeadas = 0
             sem_total = 0
             sem_sem_aging = 0
             for dt, unidade, codigo, total, quatro, sem_age in cur:
+                sem_datas_carregadas.add(str(dt))
                 sem_total += int(total)
                 sem_sem_aging += int(sem_age)
                 base, motivo = mapear_unidade(
@@ -186,10 +188,12 @@ def main():
                 (data_inicio, data_fim)
             )
             retidos = defaultdict(lambda: [0, 0])
+            ret_datas_carregadas = set()
             ret_total = 0
             ret_mapeadas = 0
             ret_pendencias = Counter()
             for dt, codigo, total, quatro in cur:
+                ret_datas_carregadas.add(str(dt))
                 ret_total += int(total)
                 codigo = str(codigo or "")
                 if codigo in orlean:
@@ -213,14 +217,24 @@ def main():
         g = orlean[code]
         sm = sem_mov.get((dt, code))
         rt = retidos.get((dt, code))
+        # O arquivo nacional completo existe para o dia: ausencia de linha
+        # dessa base significa ZERO remessas, nao "sem snapshot".
+        # Se o dia inteiro nao foi carregado, a taxa fica em branco.
         if sm is None:
-            ausente["sem_mov_sem_snapshot"] += 1
+            if dt in sem_datas_carregadas:
+                sm = [0, 0]
+                ausente["sem_mov_zero_remessas_base_dia"] += 1
+            else:
+                ausente["sem_mov_dia_nao_carregado"] += 1
         if rt is None:
-            ausente["retidos_sem_snapshot"] += 1
+            if dt in ret_datas_carregadas:
+                rt = [0, 0]
+                ausente["retidos_zero_remessas_base_dia"] += 1
+            else:
+                ausente["retidos_dia_nao_carregado"] += 1
         if den == 0:
             ausente["volume_zerado"] += 1
-        # Nao apresentar como 0% quando nao ha snapshot, denominador ou
-        # cobertura de base: a taxa deve permanecer em branco.
+        # Nunca converter data ausente ou volume zero em taxa zero.
         sm_pct = round(sm[1] * 100 / den, 4) if sm is not None and den else ""
         rt_pct = round(rt[1] * 100 / den, 4) if rt is not None and den else ""
         rows.append([
@@ -280,7 +294,9 @@ def main():
     print(f"  Retidos mapeados ao Orlean: {ret_mapeadas:,} snapshots")
     print(f"  Volume J+M das bases Orlean: {volumes_orlean:,}")
     print(f"  Bases-dia Orlean com volume: {len(rows):,}")
-    print("  Ausencia de cobertura:", dict(ausente))
+    print("  Cobertura dos snapshots por dia:", dict(ausente))
+    print("  Dias nacionais com Sem Mov:", sorted(sem_datas_carregadas))
+    print("  Dias nacionais com Retidos:", sorted(ret_datas_carregadas))
     print("  Retidos fora da dimensao:", dict(ret_pendencias))
     print("  Unidades Sem Mov fora do recorte:", dict(
         Counter({motivo: sum(v for (m, _, _), v in pendencias.items() if m == motivo)
