@@ -67,7 +67,9 @@ em dados_originais JSONB, para auditoria posterior.
 
 - Data A; remessa B (C nao e volume).
 - Ultima operacao K, data ultima movimentacao M.
-- Aging N; caso ausente, calcula A-M. Nao usa O.
+- No XLSX ORIGINAL do JMS, N = Proxima parada e O = Aging categorico.
+- Aging exato da reconstrucao: data A menos data da ultima operacao M.
+- NUNCA usar N como aging. O permanece no JSONB para conferencia.
 - Unidade responsavel U (NUNCA I/J).
 - Codigo de base somente quando explicitamente presente em U.
 - O vinculo de gestor/S-C sera reconciliado depois com a Gestao Orlean.
@@ -98,7 +100,7 @@ em dados_originais JSONB, para auditoria posterior.
 - Arquivo de mesmo nome e metadados inalterados: SKIP sem ler XLSX.
 - Arquivo de mesmo nome alterado: bloqueio, sem sobrescrever por engano.
 - Falha de contagem contra auditoria anterior: rollback.
-- Mais de 1% sem aging N/M em Sem Mov: rollback.
+- Mais de 1% sem data M valida para calcular aging Sem Mov: rollback.
 - Data prevista N invalida em Retidos: rollback.
 
 ## Verificar cargas
