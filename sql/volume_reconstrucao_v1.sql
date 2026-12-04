@@ -43,6 +43,7 @@ CREATE OR REPLACE VIEW jt_reconstrucao.previa_percentuais_volume AS
 WITH sm AS (
     SELECT data, base_codigo,
            COUNT(*)::bigint AS remessas_snapshot,
+           COUNT(*) FILTER (WHERE ultima_movimentacao IS NULL)::bigint AS sem_data_m,
            COUNT(*) FILTER (WHERE ultima_movimentacao IS NOT NULL
               AND (data - ultima_movimentacao) > 3)::bigint AS remessas_4_mais
       FROM jt_reconstrucao.sem_mov
@@ -64,6 +65,7 @@ SELECT v.data, v.base_codigo, v.base_nome, v.franqueado, v.uf,
        sm.remessas_4_mais AS sem_mov_4_mais,
        CASE
            WHEN sm.remessas_snapshot IS NOT NULL
+                AND sm.sem_data_m = 0
                 AND (v.coletada + v.saida_entrega) > 0
            THEN ROUND(100.0 * sm.remessas_4_mais /
                       (v.coletada + v.saida_entrega), 4)
