@@ -33,12 +33,13 @@ def xlsx_minimo(path, linhas):
 
 
 class TestReconstrucao(unittest.TestCase):
-    def test_sem_mov_usa_A_B_K_M_N_U(self):
+    def test_sem_mov_usa_A_B_K_M_e_nunca_N_como_aging(self):
         row = {
             "A": "2026-11-23", "B": "888002834952817",
             "C": "999", "I": "999999", "J": "OUTRA BASE",
             "K": "Recebimento", "M": "2026-11-20",
-            "N": "3", "U": "961560 - ARS-TO", "O": "9999",
+            "N": "F ARS 09-TO", "U": "961560 - ARS-TO",
+            "O": "Exceed 2 days with no track",
         }
         vals, falta = i.montar_registro(
             "sem_mov", row, "sheet1", 2, "fonte.xlsx",
@@ -48,18 +49,19 @@ class TestReconstrucao(unittest.TestCase):
         self.assertEqual(vals[1], "888002834952817")
         self.assertEqual(vals[2], "961560")
         self.assertEqual(vals[5], "Recebimento")
-        self.assertEqual(vals[7], 3)  # N, NAO O
+        self.assertEqual(vals[7], 3)  # A-M, NAO os 9 de N
         self.assertFalse(falta)
 
-    def test_sem_mov_calcula_por_M_se_N_ausente(self):
+    def test_sem_mov_calcula_por_M_com_N_proxima_parada(self):
         vals, falta = i.montar_registro(
             "sem_mov",
             {"A": "2026-11-28", "B": "888002834952817",
-             "U": "ARS-TO", "M": "2026-11-23", "K": "teste"},
+             "U": "ARS-TO", "M": "2026-11-23", "K": "teste",
+             "N": "F ARS 02-TO", "O": "Exceed 4 days with no track"},
             "sheet1", 2, "f.xlsx", date(2026, 11, 23), None
         )
         self.assertEqual(vals[7], 5)
-        self.assertEqual(vals[8], "A-M (N ausente)")
+        self.assertEqual(vals[8], "A-M (N=proxima_parada; O=faixa)")
         self.assertFalse(falta)
 
     def test_retidos_usa_A_C_D_N_U_V_e_nao_B_X(self):
@@ -90,9 +92,11 @@ class TestReconstrucao(unittest.TestCase):
             xlsx_minimo(path, [
                 {"A": "Data", "B": "Número da Remessa",
                  "K": "Tipo última operação", "M": "Data última movimentação",
-                 "N": "Dias", "U": "Unidade Responsável"},
+                 "N": "Próxima parada", "O": "Aging",
+                 "U": "Unidade Responsável"},
                 {"A": "2026-11-23", "B": "888002834952817",
-                 "K": "Ultima", "M": "2026-11-22", "N": "1",
+                 "K": "Ultima", "M": "2026-11-22",
+                 "N": "F ARS 09-TO", "O": "Exceed 1 day with no track",
                  "U": "961560"},
             ])
             registros = list(i.fonte_xlsx(path, "sem_mov"))
