@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS jt_reconstrucao.cargas (
 );
 
 COMMENT ON TABLE jt_reconstrucao.sem_mov IS
- 'Dados novos: A=data, B=remessa, K=ultima operacao, M=ultima movimentacao, N=aging, U=unidade; raw JSONB de cada remessa';
+ 'Dados novos: A=data, B=remessa, K=ultima operacao, M=ultima movimentacao, N=proxima parada, O=aging categorico JMS, U=unidade; aging exato por A-M e raw JSONB por remessa';
 COMMENT ON TABLE jt_reconstrucao.retidos IS
  'Dados novos: A=remessa, C/D=base, N=previsao, U/V=problemas; snapshot confirmado externamente';
 COMMENT ON TABLE jt_reconstrucao.cargas IS
