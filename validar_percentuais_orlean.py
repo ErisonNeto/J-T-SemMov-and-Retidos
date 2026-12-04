@@ -63,6 +63,36 @@ def dimensao(rows):
             por_codigo[code] = dado
     for code in divergentes:
         por_codigo.pop(code, None)
+
+    # Ajuste PONTUAL validado na planilha
+    # "Gestao de colaboradores_Responsaveis atuais_GP-PA(8).xlsx",
+    # aba "Responsaveis atuais", linha 95, enviada em 04/12/2026:
+    # F TCM-PA = 961621, S/C FERNANDO SILVA OLIVEIRA, RM ORLEAN,
+    # franquia ativa. Nao confundir com TCM-PA = 961471 (desativada).
+    codigo_tcm = "961621"
+    if codigo_tcm in divergentes:
+        raise RuntimeError("F TCM-PA 961621 com gestao duplicada/conflitante.")
+    tcm = por_codigo.get(codigo_tcm)
+    if tcm is None:
+        por_codigo[codigo_tcm] = {
+            "codigo": codigo_tcm, "nome": "F TCM-PA",
+            "rm": "ORLEAN DA SILVA DO NASCIMENTO",
+            "sc": "FERNANDO SILVA OLIVEIRA", "uf": "PA",
+        }
+        print("GESTAO F TCM-PA: incluidos metadados validados da planilha (base 961621).")
+    else:
+        if (normalizar(tcm["nome"]).replace(" ", "") != "FTCM-PA"
+                or "ORLEAN" not in normalizar(tcm["rm"])):
+            raise RuntimeError(
+                "F TCM-PA: codigo 961621 publicado com nome/RM diferente "
+                f"da planilha enviada: {tcm!r}. Nao foi sobreposto."
+            )
+        if normalizar(tcm["sc"]) != "FERNANDO SILVA OLIVEIRA":
+            print(
+                "GESTAO F TCM-PA: na public.jt_gestao_bases o S/C era "
+                f"{tcm['sc']!r}; a previa aplicara FERNANDO SILVA OLIVEIRA."
+            )
+        tcm["sc"] = "FERNANDO SILVA OLIVEIRA"
     for code, d in por_codigo.items():
         n = normalizar(d["nome"])
         if n:
