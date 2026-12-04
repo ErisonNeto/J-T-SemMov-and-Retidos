@@ -38,7 +38,8 @@ def conectar():
     )
     return psycopg.connect(
         host=host, port=port, dbname=db, user=user, password=password,
-        connect_timeout=12, options="-c statement_timeout=0",
+        connect_timeout=12,
+        options="-c default_transaction_read_only=on -c statement_timeout=0",
     )
 
 
@@ -124,6 +125,7 @@ def main():
                 print(f"LINHAS INSERIDAS POR ESSAS CARGAS: {linhas_novas:,}")
 
                 colunas_ok = False
+                integridade_ok = True
                 if tabela_existe:
                     cur.execute(
                         "SELECT column_name FROM information_schema.columns "
@@ -149,13 +151,14 @@ def main():
                             print(f"REGISTROS TOTAIS REGISTRADOS NO CONTROLE: {total_registrado:,}")
                             if count != total_registrado:
                                 print("ALERTA: CONTAGEM DA TABELA DIFERE DO CONTROLE.")
-                                concluido = False
+                                integridade_ok = False
 
                 pronto = (
                     len(lista) == 10 and ledger and tabela_existe and colunas_ok
                     and len(faltam) == 0 and len(alterados) == 0
                     and len(esperados) == 10
                     and set(esperados).issubset(registros)
+                    and integridade_ok
                 )
                 print(f"STATUS: {'IMPORTACAO COMPLETA DOS 10 XLSX' if pronto else 'IMPORTACAO INCOMPLETA/NAO CONFIRMADA'}")
                 concluido &= bool(pronto)
