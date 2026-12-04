@@ -179,9 +179,20 @@ def fonte_xlsx(path, ind):
                         header = row
                         encontrou = True
                         if ind == "sem_mov":
-                            if not {"K", "M", "U"}.issubset(header):
+                            if not {"K", "M", "N", "O", "U"}.issubset(header):
                                 raise ValueError(
-                                    f"{path.name}/{aba}: faltam K/M/U no cabecalho"
+                                    f"{path.name}/{aba}: faltam K/M/N/O/U no cabecalho"
+                                )
+                            # No XLSX ORIGINAL do JMS, N=Proxima parada,
+                            # O=Aging (faixas), M=horario ultima operacao.
+                            # Jamais interpretar N como numero de dias!
+                            cab_n = str(header.get("N") or "").casefold()
+                            cab_o = str(header.get("O") or "").casefold()
+                            if "parada" not in cab_n or "aging" not in cab_o:
+                                raise ValueError(
+                                    f"{path.name}/{aba}: layout de aging divergente: "
+                                    f"N={header.get('N')!r} O={header.get('O')!r}. "
+                                    "Bloqueado para nao tratar Proxima parada como aging."
                                 )
                         else:
                             if not {"N", "U", "V"}.issubset(header):
@@ -214,13 +225,12 @@ def montar_registro(ind, row, aba, numero, arquivo, inicio, dia_retidos, dias_co
             raise ValueError(
                 f"{arquivo}:{numero}: ultima movimentacao M posterior a A"
             )
-        n = envelhecimento(row.get("N"))
-        origem = "N"
-        if n is None and ultima:
-            n = max(0, (dia - ultima).days)
-            origem = "A-M (N ausente)"
-        if n is None:
-            origem = "sem aging validado"
+        # N = Proxima parada (pode conter codigos numericos de bases).
+        # O = Aging categorico do JMS (Exceed N days ...), preservado no JSONB.
+        # Para o filtro exato de 4+/11+, usar A - data(M), nunca N.
+        # Nao usar o limite de uma faixa O como se fosse dia exato.
+        n = max(0, (dia - ultima).days) if ultima else None
+        origem = "A-M (N=proxima_parada; O=faixa)" if ultima else "sem M valido"
         if n is not None and (n < 0 or n > 3650):
             raise ValueError(f"{arquivo}:{numero}: aging suspeito: {n}")
         return (
