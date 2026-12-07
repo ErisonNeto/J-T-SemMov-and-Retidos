@@ -653,6 +653,16 @@ def carregar_volumetria() -> tuple[pd.DataFrame, str | None]:
         return _vol_cache.copy(), _vol_warning
 
 def status_fonte() -> dict:
-    return {**_status, "modo_fonte": _DATA_SOURCE,
-            "tabela_numeradores": _DETALHE_TABLE,
-            "tabela_volume": _VOLUME_TABLE}
+    """Identifica a fonte e impede rotular reconstrucoes como oficiais."""
+    resultado = {**_status, "modo_fonte": _DATA_SOURCE,
+                 "tabela_numeradores": _DETALHE_TABLE,
+                 "tabela_volume": _VOLUME_TABLE}
+    if _DATA_SOURCE == "reconstrucao":
+        resultado["homologacao"] = "pendente"
+        resultado["aviso_homologacao"] = (
+            "FONTE RECONSTRUIDA EM HOMOLOGACAO: datas dos 10 XLSX de "
+            "Retidos ainda inferidas; cobertura Outlet por base/dia "
+            "incompleta; metas e percentuais nao oficiais. "
+            "Nao usar para reporte ate conciliacao com o JMS."
+        )
+    return resultado
