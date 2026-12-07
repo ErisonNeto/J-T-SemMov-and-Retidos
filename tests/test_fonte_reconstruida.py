@@ -67,7 +67,12 @@ class TestReconstructionSource(unittest.TestCase):
         self.assertIn("FROM jt_reconstrucao.painel_detalhe_v1 AS d", sql)
         self.assertNotIn("FROM public.sem_mov_retidos_detalhe AS d", sql)
         self.assertNotIn("NOT EXISTS", sql)
-        self.assertEqual(session.calls[1]["params"][1], ["961621"])
+        codigos = session.calls[1]["params"][1]
+        self.assertIn("961621", codigos)
+        self.assertIn("961273", codigos)
+        self.assertIn("961640", codigos)
+        self.assertNotIn("961642", codigos)  # F NPG sem gestao confirmada
+        self.assertNotIn("961446", source._OVERRIDES_ORLEAN)
 
     def test_volumetria_nova_sem_mudar_denominador(self):
         source = self.arquivos
