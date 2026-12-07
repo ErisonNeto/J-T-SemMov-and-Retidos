@@ -32,6 +32,20 @@ _HISTORY_DAYS = max(
     int(os.getenv("JT_HISTORY_DAYS", "45")),
 )
 
+# O modo reconstruido so sera utilizado apos ativacao explicita.
+# A producao permanece no legado enquanto o novo KPI e homologado.
+_DATA_SOURCE = os.getenv("JT_DATA_SOURCE", "legado").strip().lower()
+if _DATA_SOURCE not in ("legado", "reconstrucao"):
+    raise RuntimeError("JT_DATA_SOURCE deve ser 'legado' ou 'reconstrucao'.")
+_DETALHE_TABLE = (
+    "jt_reconstrucao.painel_detalhe_v1"
+    if _DATA_SOURCE == "reconstrucao" else "public.sem_mov_retidos_detalhe"
+)
+_VOLUME_TABLE = (
+    "jt_reconstrucao.volume_diario"
+    if _DATA_SOURCE == "reconstrucao" else "public.jt_outlet_volume_diario"
+)
+
 _lock = threading.Lock()
 _cache_df: pd.DataFrame | None = None
 _cache_until = 0.0
@@ -115,6 +129,10 @@ AND NOT EXISTS (
 )
 """
 
+# A materializacao v1 ja aplicou a exclusao de arbitragens finalizadas.
+_SQL_EXCLUSAO = "" if _DATA_SOURCE == "reconstrucao" else _FILTRO_ARBITRAGEM_FINAL_SQL
+
+
 def _consultar_resumo() -> pd.DataFrame:
     """Consulta SO as bases de Orlean, e agrega no PostgreSQL.
 
@@ -156,6 +174,12 @@ def _consultar_resumo() -> pd.DataFrame:
                 cols = ("base_codigo", "base_nome", "rm", "sc", "uf", "regional")
                 origem = dict(zip(cols, row))
                 cod = str(origem.get("base_codigo") or "").strip()
+            # F TCM-PA 961621 e do Fernando. Nao alterar TCM-PA 961471.
+            if _DATA_SOURCE == "reconstrucao" and cod == "961621":
+                nome = str(origem.get("base_nome") or "").upper().replace(" ", "")
+                if nome != "FTCM-PA" or "ORLEAN" not in str(origem.get("rm") or "").upper():
+                    raise RuntimeError("Gestao 961621 inesperada; nao trocar S/C.")
+                origem["sc"] = "FERNANDO SILVA OLIVEIRA"
             if sc_excluido(origem.get("sc")):
                 bases_excluidas += 1
                 continue
@@ -188,13 +212,13 @@ def _consultar_resumo() -> pd.DataFrame:
                         FILTER (WHERE COALESCE(d.pedidos, 0) > 0)::bigint
                         AS pedidos,
                    COUNT(*)::bigint AS linhas
-            FROM public.sem_mov_retidos_detalhe AS d
+            FROM {_DETALHE_TABLE} AS d
             WHERE d.data >= %s::date
               AND d.base_codigo = ANY(%s::text[])
               AND d.indicador IN ('sem_mov', 'retidos')
               -- Filtra remessas "fantasmas" ANTES de agregar, afetando todos
               -- os indicadores, filtros de aging, rankings e downloads.
-              {_FILTRO_ARBITRAGEM_FINAL_SQL}
+              {_SQL_EXCLUSAO}
             GROUP BY 1,2,3,4
             ORDER BY 2,1,3,4
         """
@@ -214,7 +238,7 @@ def _consultar_resumo() -> pd.DataFrame:
         rows = _extrair_linhas(resp.json())
 
     if not rows:
-        _status["fonte"] = "PostgreSQL via JT API - somente Orlean"
+        _status["fonte"] = f"PostgreSQL via JT API - somente Orlean ({_DATA_SOURCE})"
         _status["consulta_segundos"] = round(time.perf_counter() - inicio_perf, 2)
         _status["linhas_resumo"] = 0
         return pd.DataFrame(columns=COLUNAS)
@@ -242,7 +266,7 @@ def _consultar_resumo() -> pd.DataFrame:
     df["motivo"] = ""
 
     _status["fonte"] = (
-        "PostgreSQL via JT API • consulta otimizada: somente bases de Orlean"
+        f"PostgreSQL via JT API • somente bases de Orlean • {_DATA_SOURCE}"
     )
     _status["consulta_segundos"] = round(time.perf_counter() - inicio_perf, 2)
     _status["linhas_resumo"] = len(df)
@@ -287,13 +311,13 @@ def consultar_contagem_remessas(
                    WHERE COALESCE(d.pedidos, 0) > 0
                      AND NULLIF(BTRIM(d.remessa), '') IS NULL
                )::bigint AS sem_remessa
-        FROM public.sem_mov_retidos_detalhe AS d
+        FROM {_DETALHE_TABLE} AS d
         WHERE d.data >= %s::date AND d.data <= %s::date
           AND d.base_codigo = ANY(%s::text[])
           AND d.indicador = %s
           AND d.aging_valor >= %s
           {faixa_final}
-          {_FILTRO_ARBITRAGEM_FINAL_SQL}
+          {_SQL_EXCLUSAO}
         GROUP BY GROUPING SETS ((), (d.data))
         ORDER BY data NULLS FIRST
     """
@@ -367,12 +391,12 @@ def consultar_remessas_unicas_semanas(
                    NULLIF(BTRIM(d.remessa), '') AS remessa,
                    COALESCE(d.pedidos, 0) AS pedidos,
                    COALESCE(d.aging_valor, 0) AS aging
-            FROM public.sem_mov_retidos_detalhe AS d
+            FROM {_DETALHE_TABLE} AS d
             WHERE d.data >= %s::date AND d.data <= %s::date
               AND d.base_codigo = ANY(%s::text[])
               AND d.indicador = %s
               AND d.aging_valor > 3
-              {_FILTRO_ARBITRAGEM_FINAL_SQL}
+              {_SQL_EXCLUSAO}
         )
         SELECT periodo,
                COUNT(DISTINCT remessa)
@@ -489,11 +513,11 @@ def carregar_volumetria() -> tuple[pd.DataFrame, str | None]:
                     f"{_API_URL}/query",
                     headers=_headers(),
                     json={
-                        "sql": """
+                        "sql": f"""
                             SELECT data::text AS data, base_codigo,
                                    SUM(COALESCE(coletada::bigint,0))::bigint AS coletada,
                                    SUM(COALESCE(saida_entrega::bigint,0))::bigint AS saida_entrega
-                            FROM public.jt_outlet_volume_diario
+                            FROM {_VOLUME_TABLE}
                             WHERE data::date >= %s::date
                             GROUP BY data, base_codigo
                         """,
@@ -546,6 +570,8 @@ def carregar_volumetria() -> tuple[pd.DataFrame, str | None]:
                     raise RuntimeError("Gestao publicada vazia")
                 for campo in gc:
                     g[campo] = g[campo].fillna("").astype(str).str.strip()
+                if _DATA_SOURCE == "reconstrucao":
+                    g.loc[g["base_codigo"] == "961621", "sc"] = "FERNANDO SILVA OLIVEIRA"
                 g = g[
                     g["rm"].str.contains("ORLEAN", case=False, na=False)
                     & ~g["sc"].map(sc_excluido)
@@ -571,4 +597,6 @@ def carregar_volumetria() -> tuple[pd.DataFrame, str | None]:
         return _vol_cache.copy(), _vol_warning
 
 def status_fonte() -> dict:
-    return dict(_status)
+    return {**_status, "modo_fonte": _DATA_SOURCE,
+            "tabela_numeradores": _DETALHE_TABLE,
+            "tabela_volume": _VOLUME_TABLE}
