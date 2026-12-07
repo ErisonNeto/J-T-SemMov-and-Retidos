@@ -98,32 +98,7 @@ SELECT f.indicador, f.data, f.base_codigo, f.remessa,
        -- Pedidos nao e sempre 1 por remessa: Sem Mov C, Retidos B.
        -- Falha fechada para textos invalidos, auditados apos o refresh.
        CASE
-           WHEN f.pedidos_txt ~ '^[0-9]+([.,]0+)?
-FROM fonte AS f
-WHERE NULLIF(BTRIM(f.remessa), '') IS NOT NULL
-  AND NOT EXISTS (
-      SELECT 1 FROM public.jt_arbitragem_ocorrencias AS a
-      WHERE BTRIM(a.remessa) = BTRIM(f.remessa)
-        AND NULLIF(BTRIM(a.remessa), '') IS NOT NULL
-        AND a.tipo IN ('Avaria', 'Extravio', 'PNR')
-        AND UPPER(BTRIM(COALESCE(a.status, ''))) IN
-              ('PROCESSO ENCERRADO', 'ARBITRAGEM FINALIZADA')
-        AND (
-            NULLIF(BTRIM(a.fechada_em::text), '') IS NULL
-            OR (
-                LEFT(BTRIM(a.fechada_em::text), 10)
-                   ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-                AND LEFT(BTRIM(a.fechada_em::text), 10)::date <= f.data
-            )
-            OR LEFT(BTRIM(a.fechada_em::text), 10)
-               !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-        )
-  )
-WITH NO DATA;
-
--- Indices sao criados apos o primeiro REFRESH pelo script Python.
--- A view NAO sera consumida no Render ate JT_DATA_SOURCE=reconstrucao.
-
+           WHEN f.pedidos_txt ~ '^[0-9]+([.,]0+)?$'
            THEN SPLIT_PART(REPLACE(f.pedidos_txt, ',', '.'), '.', 1)::bigint
            ELSE NULL
        END AS pedidos,
@@ -140,16 +115,14 @@ WHERE NULLIF(BTRIM(f.remessa), '') IS NOT NULL
               ('PROCESSO ENCERRADO', 'ARBITRAGEM FINALIZADA')
         AND (
             NULLIF(BTRIM(a.fechada_em::text), '') IS NULL
-            OR (
-                LEFT(BTRIM(a.fechada_em::text), 10)
-                   ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
-                AND LEFT(BTRIM(a.fechada_em::text), 10)::date <= f.data
-            )
-            OR LEFT(BTRIM(a.fechada_em::text), 10)
-               !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+            OR CASE
+                WHEN LEFT(BTRIM(a.fechada_em::text), 10)
+                     ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                THEN LEFT(BTRIM(a.fechada_em::text), 10)::date <= f.data
+                ELSE TRUE
+            END
         )
   )
 WITH NO DATA;
 
--- Indices sao criados apos o primeiro REFRESH pelo script Python.
--- A view NAO sera consumida no Render ate JT_DATA_SOURCE=reconstrucao.
+-- A origem nao esta ativa no Render ate validacao da JT API e opt-in.
