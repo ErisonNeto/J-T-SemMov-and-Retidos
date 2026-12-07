@@ -28,6 +28,17 @@ class TestSqlReconstrucao(unittest.TestCase):
         self.assertEqual(sql.count("WITH NO DATA;"), 1)
         self.assertEqual(sql.count("a.tipo IN ('Avaria'"), 1)
 
+    def test_diagnostico_eh_select_no_sql_real(self):
+        from diagnosticar_pedidos_jms import query_fonte
+        # Subconsulta em READ ONLY: o diagnostico nao cria a view.
+        consulta = """
+            SELECT indicador, data, COUNT(*) FROM (
+        """ + query_fonte() + """
+            ) AS painel GROUP BY indicador, data
+        """
+        parse_sql(consulta)
+        self.assertIn("WHERE NULLIF(BTRIM(f.remessa), '') IS NOT NULL", consulta)
+
     def test_sem_atualizacao_de_producao(self):
         sql = SQL.read_text(encoding="utf-8").upper()
         self.assertNotIn("UPDATE PUBLIC.", sql)
