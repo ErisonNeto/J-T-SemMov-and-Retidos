@@ -52,6 +52,13 @@ class TestReconstructionSource(unittest.TestCase):
         self.assertEqual(a._VOLUME_TABLE, "jt_reconstrucao.volume_diario")
         self.assertEqual(a._SQL_EXCLUSAO, "")
 
+    def test_status_reconstrucao_exige_homologacao(self):
+        st = self.arquivos.status_fonte()
+        self.assertEqual(st["modo_fonte"], "reconstrucao")
+        self.assertEqual(st["homologacao"], "pendente")
+        self.assertIn("datas", st["aviso_homologacao"])
+        self.assertIn("Outlet", st["aviso_homologacao"])
+
     def test_resumo_novo_so_orlean_e_ftcm_fernando(self):
         source = self.arquivos
         session = Session([
@@ -134,6 +141,7 @@ class TestLegacyDefault(unittest.TestCase):
             self.assertIn("COUNT(DISTINCT", a._EXPRESSAO_PEDIDOS_RESUMO)
             self.assertEqual(a._CONDICAO_UNICO, "COALESCE(d.pedidos, 0) > 0")
             self.assertIn("NOT EXISTS", a._SQL_EXCLUSAO)
+            self.assertNotIn("aviso_homologacao", a.status_fonte())
 
 
 if __name__ == "__main__":
