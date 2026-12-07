@@ -122,16 +122,31 @@ def run():
     p = dash["volumetria"]
     check(p["total"] is not None and p["total"] > 0,
           "Outlet nao retornou denominador")
+    alertas_cobertura = 0
     for ind in ("sem_mov", "retidos"):
-        check(p[ind]["pedidos"] is not None and p[ind]["percentual"] is not None,
-              f"{ind}: percentual incompleto: {p['aviso']}")
+        check(p[ind]["pedidos"] is not None,
+              f"{ind}: numerador nao retornado: {p['aviso']}")
+        if p[ind]["percentual"] is None:
+            # Dados com base-dia sem Outlet NAO podem gerar taxa. Isso nao e
+            # erro da API: e BLOQUEIO CORRETO da homologacao.
+            check(p[ind].get("pendencias_outlet", 0) > 0,
+                  f"{ind}: taxa nula sem diagnostico de base-dia: {p['aviso']}")
+            alertas_cobertura += 1
+            print(f"PERCENTUAL {ind}: INDISPONIVEL - "
+                  f"{p[ind]['pendencias_outlet']} base(s)-dia sem Outlet; "
+                  f"{p[ind]['pedidos_sem_volume']:,} pedidos 4+ afetados. "
+                  "NAO HOMOLOGAR.")
+            continue
         expected = round(100 * p[ind]["pedidos"] / p["total"], 2)
         check(p[ind]["percentual"] == expected,
               f"{ind}: percentual nao bate numerador/denominador")
         print(f"PERCENTUAL {ind}: {p[ind]['percentual']:.2f}% "
               f"de {p['total']:,} volumes J+M (operacional, NAO homologado)")
     check(arquivos._DATA_SOURCE == "reconstrucao", "fonte mudou durante teste")
-    print("SMOKE TEST PASSOU: todas as funcoes usaram a fonte reconstruida.")
+    print("SMOKE TEST DE INTEGRACAO PASSOU: funcoes usam fonte reconstruida.")
+    if alertas_cobertura:
+        print(f"ATENCAO: {alertas_cobertura} taxa(s) bloqueada(s) corretamente "
+              "por ausencia de volume Outlet comparavel por base/dia.")
     print("AVISO: as datas Retidos continuam inferidas; SEM PUBLICAR KPI.")
     print("Nenhuma tabela alterada. Render permanece em modo legado.")
 
