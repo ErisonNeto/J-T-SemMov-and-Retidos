@@ -144,13 +144,19 @@ function renderVolumetria(d){
  $('#pctSemMov').textContent=pct(sem.percentual);
  $('#pctSemMovInfo').textContent=sem.pedidos===null||sem.pedidos===undefined
   ?'Sem dados suficientes para calcular'
-  :fmt(sem.pedidos)+' pedidos com 4+ dias sem movimentação ÷ '+fmt(v.total)+' volumes';
+  :sem.percentual==null
+   ?fmt(sem.pedidos)+' pedidos com 4+ dias; taxa indisponível'
+      +(sem.pendencias_outlet?' ('+fmt(sem.pedidos_sem_volume)+' pedidos sem Outlet em '+fmt(sem.pendencias_outlet)+' bases-dia)':'')
+   :fmt(sem.pedidos)+' pedidos com 4+ dias sem movimentação ÷ '+fmt(v.total)+' volumes';
  metaKpi($('#pctSemMovMeta'),sem);
  for(const [id,item] of [['pctSemMov',sem],['pctRetidos',ret]]){const el=$('#'+id);el.classList.remove('good','warning','bad');if(item.percentual!=null&&item.meta_percentual!=null)el.classList.add(item.percentual<=item.meta_percentual?'good':item.percentual<=item.minimo_percentual?'warning':'bad');}
  $('#pctRetidos').textContent=pct(ret.percentual);
  $('#pctRetidosInfo').textContent=ret.pedidos===null||ret.pedidos===undefined
   ?'Sem dados suficientes para calcular'
-  :fmt(ret.pedidos)+' pedidos com 4+ dias de tempo retido ÷ '+fmt(v.total)+' volumes';
+  :ret.percentual==null
+   ?fmt(ret.pedidos)+' pedidos com 4+ dias; taxa indisponível'
+      +(ret.pendencias_outlet?' ('+fmt(ret.pedidos_sem_volume)+' pedidos sem Outlet em '+fmt(ret.pendencias_outlet)+' bases-dia)':'')
+   :fmt(ret.pedidos)+' pedidos com 4+ dias de tempo retido ÷ '+fmt(v.total)+' volumes';
  metaKpi($('#pctRetidosMeta'),ret);
  $('#volAviso').textContent=v.aviso||'';
  $('#volAviso').classList.toggle('hidden',!v.aviso);
