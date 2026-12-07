@@ -16,6 +16,10 @@ jobs:
           python-version: '3.12'
           cache: 'pip'
       - run: python -m pip install -r requirements.txt -r requirements-reconstrucao.txt
+      - name: Parser de sintaxe SQL PostgreSQL (pglast)
+        run: |
+          python -m pip install 'pglast>=7,<9'
+          python -m unittest discover -s tests -p 'test_sql_reconstrucao.py' -v
       - name: Sintaxe de Python
         run: python -m compileall -q arquivos.py preparar_fonte_painel.py validar_percentuais_orlean.py
       - name: Fonte nova x legado (JT API simulada)
