@@ -24,6 +24,8 @@ jobs:
         run: python -m compileall -q arquivos.py preparar_fonte_painel.py validar_percentuais_orlean.py diagnosticar_pedidos_jms.py verificar_api_reconstrucao.py testar_dashboard_reconstruido.py auditar_homologacao_jms.py
       - name: Datas de exportacao JMS (nao confundir com snapshot)
         run: python -m unittest discover -s tests -p 'test_auditar_homologacao_jms.py' -v
+      - name: Percentuais invalidos sem Outlet por base/dia
+        run: python -m unittest discover -s tests -p 'test_cobertura_outlet_reconstrucao.py' -v
       - name: Fonte nova x legado (JT API simulada)
         run: python -m unittest discover -s tests -p 'test_fonte_reconstruida.py' -v
       - name: F TCM e atribuicoes
