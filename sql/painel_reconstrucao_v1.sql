@@ -1,0 +1,100 @@
+-- J&T | Fonte de painel reconstruida. Versao experimental, NAO publica.
+-- Materializa SOMENTE bases atualmente vinculadas ao RM Orlean na Gestao.
+-- Remessas sem correspondencia exata / univoca ficam FORA, sem palpite
+-- de responsavel a partir do Outlet.
+-- Sem Mov: aging numerico calculado por A - M; Retidos: atraso da data prevista.
+-- Avaria / Extravio / PNR finalizados so sao excluidos a partir do
+-- encerramento (ou sempre, quando a data de encerramento nao esta preenchida).
+-- Nunca toca tabelas public.*, nem as 3 fontes brutas jt_reconstrucao.
+
+CREATE SCHEMA IF NOT EXISTS jt_reconstrucao;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS jt_reconstrucao.painel_detalhe_v1 AS
+WITH g_agrupada AS (
+    SELECT BTRIM(base_codigo::text) AS base_codigo,
+           MIN(base_nome::text) AS base_nome,
+           MIN(rm::text) AS rm,
+           MIN(sc::text) AS sc,
+           MIN(uf::text) AS uf
+    FROM public.jt_gestao_bases
+    WHERE NULLIF(BTRIM(base_codigo::text), '') IS NOT NULL
+    GROUP BY BTRIM(base_codigo::text)
+    -- Sem escolher arbitrariamente o responsavel quando houver conflito.
+    HAVING COUNT(DISTINCT (
+        COALESCE(base_nome::text, ''),
+        COALESCE(rm::text, ''),
+        COALESCE(sc::text, ''),
+        COALESCE(uf::text, '')
+    )) = 1
+), nome_unico AS (
+    SELECT REGEXP_REPLACE(UPPER(BTRIM(base_nome)),
+                          '[[:space:]]+', ' ', 'g') AS nome_canonico,
+           MIN(base_codigo) AS base_codigo
+    FROM g_agrupada
+    WHERE NULLIF(BTRIM(base_nome), '') IS NOT NULL
+    GROUP BY 1
+    HAVING COUNT(DISTINCT base_codigo) = 1
+), candidatos_sem_mov AS (
+    SELECT s.data, s.remessa, s.ultima_movimentacao, s.arquivo_origem,
+           COALESCE(c.base_codigo, n.base_codigo) AS base_codigo
+    FROM jt_reconstrucao.sem_mov AS s
+    LEFT JOIN g_agrupada AS c
+      ON c.base_codigo = NULLIF(BTRIM(s.base_codigo), '')
+    LEFT JOIN nome_unico AS n
+      ON NULLIF(BTRIM(s.base_codigo), '') IS NULL
+     AND n.nome_canonico = REGEXP_REPLACE(
+           UPPER(BTRIM(s.unidade_responsavel)), '[[:space:]]+', ' ', 'g'
+         )
+), fonte AS (
+    SELECT 'sem_mov'::text AS indicador, s.data, s.remessa,
+           s.base_codigo,
+           (s.data - s.ultima_movimentacao)::integer AS aging_valor,
+           s.arquivo_origem
+    FROM candidatos_sem_mov AS s
+    JOIN g_agrupada AS g ON g.base_codigo = s.base_codigo
+    WHERE UPPER(g.rm) LIKE '%ORLEAN%'
+      AND UPPER(g.sc) NOT LIKE '%DARLEY WALLACE CUNHA QUARESMA%'
+      AND UPPER(BTRIM(g.sc)) <> 'DARLEY'
+      AND s.ultima_movimentacao IS NOT NULL
+
+    UNION ALL
+
+    SELECT 'retidos'::text, r.data, r.remessa,
+           g.base_codigo,
+           r.atraso_dias::integer AS aging_valor,
+           r.arquivo_origem
+    FROM jt_reconstrucao.retidos AS r
+    JOIN g_agrupada AS g
+      ON g.base_codigo = BTRIM(r.base_codigo)
+    WHERE UPPER(g.rm) LIKE '%ORLEAN%'
+      AND UPPER(g.sc) NOT LIKE '%DARLEY WALLACE CUNHA QUARESMA%'
+      AND UPPER(BTRIM(g.sc)) <> 'DARLEY'
+      AND r.atraso_dias IS NOT NULL
+)
+SELECT f.indicador, f.data, f.base_codigo, f.remessa,
+       f.aging_valor, 1::bigint AS pedidos, 1::bigint AS linhas,
+       f.arquivo_origem
+FROM fonte AS f
+WHERE NULLIF(BTRIM(f.remessa), '') IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM public.jt_arbitragem_ocorrencias AS a
+      WHERE BTRIM(a.remessa) = BTRIM(f.remessa)
+        AND NULLIF(BTRIM(a.remessa), '') IS NOT NULL
+        AND a.tipo IN ('Avaria', 'Extravio', 'PNR')
+        AND UPPER(BTRIM(COALESCE(a.status, ''))) IN
+              ('PROCESSO ENCERRADO', 'ARBITRAGEM FINALIZADA')
+        AND (
+            NULLIF(BTRIM(a.fechada_em::text), '') IS NULL
+            OR (
+                LEFT(BTRIM(a.fechada_em::text), 10)
+                   ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                AND LEFT(BTRIM(a.fechada_em::text), 10)::date <= f.data
+            )
+            OR LEFT(BTRIM(a.fechada_em::text), 10)
+               !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        )
+  )
+WITH NO DATA;
+
+-- Indices sao criados apos o primeiro REFRESH pelo script Python.
+-- A view NAO sera consumida no Render ate JT_DATA_SOURCE=reconstrucao.
