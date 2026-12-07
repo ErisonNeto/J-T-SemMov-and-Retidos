@@ -59,6 +59,15 @@ class TestReconstructionSource(unittest.TestCase):
         self.assertIn("datas", st["aviso_homologacao"])
         self.assertIn("Outlet", st["aviso_homologacao"])
 
+    def test_fonte_antiga_alerta_carga_desatualizada(self):
+        import pandas as pd
+        self.arquivos._cache_df = pd.DataFrame([
+            {"data": "2026-12-02", "indicador": "sem_mov"}
+        ])
+        st = self.arquivos.status_fonte()
+        self.assertEqual(st["ultima_data_snapshot"], "2026-12-02")
+        self.assertIn("2026-12-02", st["aviso_atualizacao"])
+
     def test_resumo_novo_so_orlean_e_ftcm_fernando(self):
         source = self.arquivos
         session = Session([
