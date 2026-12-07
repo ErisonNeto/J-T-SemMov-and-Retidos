@@ -101,13 +101,36 @@ def manifest_retidos(cur):
     """)
     cargas = {nome: (int(lidos), int(importados))
               for nome, lidos, importados in cur.fetchall()}
+    # Preserve as observacoes que o usuario digitou na planilha em
+    # execucoes anteriores: nunca apagar uma homologacao manual.
+    anotacoes = {}
+    arquivo_csv = OUT / "homologacao_datas_retidos.csv"
+    if arquivo_csv.is_file():
+        with arquivo_csv.open(newline="", encoding="utf-8-sig") as arq:
+            for r in csv.DictReader(arq, delimiter=";"):
+                anotacoes[r["arquivo_xlsx"]] = (
+                    r.get("data_real_confirmada_no_jms", "").strip(),
+                    r.get("evidencia_jms", "").strip(),
+                )
     saida = []
     for nome, primeiro, ultimo, qtd_datas, linhas in arquivos:
         if qtd_datas != 1 or primeiro != ultimo:
             raise RuntimeError(f"Retidos {nome}: mais de uma data operacional na carga.")
         lidos, inseridos = cargas.get(nome, ("", ""))
+        real, evidencia = anotacoes.get(nome, ("", ""))
+        status = "PENDENTE_JMS"
+        if real or evidencia:
+            if not real or not evidencia:
+                status = "CONFIRMACAO_INCOMPLETA"
+            else:
+                try:
+                    datetime.strptime(real, "%Y-%m-%d")
+                    status = ("DATA_DIVERGENTE_REVISAR_CARGA" if real != primeiro
+                              else "DECLARADA_PARA_CONFERENCIA")
+                except ValueError:
+                    status = "DATA_INFORMADA_INVALIDA"
         saida.append([nome, primeiro, data_exportacao(nome), int(linhas),
-                      lidos, inseridos, "", "", "PENDENTE_JMS"])
+                      lidos, inseridos, real, evidencia, status])
     if len(saida) != 10:
         raise RuntimeError(f"Esperados 10 arquivos Retidos; encontrados {len(saida)}.")
     gravar("homologacao_datas_retidos.csv",
