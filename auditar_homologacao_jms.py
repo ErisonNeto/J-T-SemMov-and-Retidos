@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Auditoria read-only de datas Retidos e numeradores/denominadores por base-dia.
+r"""Auditoria read-only de datas Retidos e numeradores/denominadores por base-dia.
 
 Executar com o Python operacional, a partir do clone na branch de homologacao:
   & "$destino\.venv\Scripts\python.exe" ".\auditar_homologacao_jms.py"
@@ -39,7 +39,9 @@ def gravar(nome, cabecalho, linhas):
 
 
 def data_exportacao(nome):
-    candidatos = re.findall(r"20\d{12}", nome)
+    # O nome JMS inclui prefixo numerico (ex.: 33620020261203115326).
+    # Lookahead permite datas iniciando DENTRO de outra sequencia numerica.
+    candidatos = re.findall(r"(?=(20\d{12}))", nome)
     for x in reversed(candidatos):
         try:
             return datetime.strptime(x, "%Y%m%d%H%M%S").isoformat(sep=" ", timespec="seconds")
@@ -203,6 +205,8 @@ def gerar_conciliacao(recortes, volumes, gestao):
     por_sc = defaultdict(lambda: [0, 0, 0])
     registros = []
     sem_volume = 0
+    divergencias_outlet = []
+    impacto_por_indicador = defaultdict(lambda: [0, 0])
     for dia, cod in sorted(chaves):
         g = gestao.get(cod)
         if not g:
@@ -219,10 +223,17 @@ def gerar_conciliacao(recortes, volumes, gestao):
             status = "PREVIA_DATAS_RETIDOS_PENDENTES" if ind == "retidos" else "PREVIA_A_CONFERIR_JMS"
             if den is None:
                 status += "|SEM_VOLUME_OUTLET"
-                if p4:
-                    sem_volume += 1
             elif den == 0:
                 status += "|VOLUME_ZERO"
+            if (den is None or den == 0) and p4:
+                sem_volume += 1
+                motivo = "SEM_VOLUME_OUTLET" if den is None else "VOLUME_ZERO"
+                divergencias_outlet.append([
+                    dia, cod, g["base_nome"], g["sc"], g["uf"],
+                    ind, motivo, linhas, pedidos, r4, p4,
+                ])
+                impacto_por_indicador[ind][0] += 1
+                impacto_por_indicador[ind][1] += p4
             if dia < INICIO or dia > FIM:
                 status += "|DATA_FORA_FAIXA"
             registros.append([dia, cod, g["base_nome"], g["sc"], g["uf"], ind,
@@ -230,6 +241,11 @@ def gerar_conciliacao(recortes, volumes, gestao):
                               pedidos, r4, p4, r11, p11, zeros, pct, status])
             por_sc[(g["sc"], dia)][1 if ind == "sem_mov" else 2] += p4
     gravar("conciliacao_jms_por_base_dia.csv", campos, registros)
+    gravar("pendencias_outlet_base_dia.csv",
+           ["data", "base_codigo", "base_nome", "sc", "uf", "indicador",
+            "motivo", "remessas_dia", "pedidos_total",
+            "remessas_aging_4_mais", "pedidos_aging_4_mais"],
+           sorted(divergencias_outlet, key=lambda r: (-r[-1], r[0], r[5], r[1])))
     sc_rows = []
     for (sc, dia), (vol, sm, rt) in sorted(por_sc.items()):
         sc_rows.append([dia, sc, vol, sm, rt,
@@ -244,14 +260,30 @@ def gerar_conciliacao(recortes, volumes, gestao):
     sm_total = sum(v[3] for (ind, _, _), v in recortes.items() if ind == "sem_mov")
     rt_total = sum(v[3] for (ind, _, _), v in recortes.items() if ind == "retidos")
     print(f"OUTLET ORLEAN J+M: {v_total:,} volumes.")
-    print(f"PERCENTUAIS PRELIMINARES: Sem Mov {100*sm_total/v_total:.4f}% "
-          f"| Retidos {100*rt_total/v_total:.4f}%" if v_total else
-          "ERRO: sem denominador Outlet.")
+    print(f"PERCENTUAIS BRUTOS (NAO HOMOLOGADOS): Sem Mov "
+          f"{100*sm_total/v_total:.4f}% | Retidos {100*rt_total/v_total:.4f}%"
+          if v_total else "ERRO: sem denominador Outlet.")
+    if divergencias_outlet:
+        print("PENDENCIAS OUTLET: numerador Aging 4+ sem denominador comparavel")
+        for ind in ("sem_mov", "retidos"):
+            qt, pedidos = impacto_por_indicador[ind]
+            print(f"  {ind}: {qt} base-dia, {pedidos:,} pedidos Aging 4+ "
+                  "sem volume correspondente.")
+        print(f"  Total: {len(divergencias_outlet)} combinacoes "
+              f"em {len({(r[0], r[1]) for r in divergencias_outlet})} "
+              "base(s)-dia distintas.")
+        print("  Maiores divergencias (data / base / S-C / indicador / pedidos 4+):")
+        for dia, cod, nome, sc, uf, ind, motivo, linhas, ped, r4, p4 in sorted(
+            divergencias_outlet, key=lambda r: -r[-1]
+        )[:20]:
+            print(f"    {dia} | {cod} {nome} | {sc} | {ind} | "
+                  f"{p4:,} pedidos | {motivo}")
     if not v_total:
         raise RuntimeError("Sem volume Outlet Orlean.")
     if sem_volume:
-        raise RuntimeError(f"{sem_volume} base-dia/indicador com pedidos 4+ sem Outlet. "
-                           "Conferir CSV antes de homologar.")
+        raise RuntimeError(f"{sem_volume} base-dia/indicador com pedidos 4+ "
+                           "sem Outlet correspondente; veja "
+                           "pendencias_outlet_base_dia.csv. NAO HOMOLOGAR.")
     if v_total != 1_334_760:
         raise RuntimeError(f"Denominador {v_total} difere do smoke test 1.334.760. "
                            "Conferir Gestao e Outlet.")
