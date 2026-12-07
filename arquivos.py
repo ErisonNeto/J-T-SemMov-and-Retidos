@@ -665,4 +665,21 @@ def status_fonte() -> dict:
             "incompleta; metas e percentuais nao oficiais. "
             "Nao usar para reporte ate conciliacao com o JMS."
         )
+        # Consulta a ultima data do cache JA carregado, sem consulta extra.
+        # Cache nao inicializado = frescor desconhecido (nunca inventar data).
+        if _cache_df is not None and not _cache_df.empty:
+            datas = _cache_df["data"].dropna().astype(str)
+            if not datas.empty:
+                ultima = max(datas)
+                resultado["ultima_data_snapshot"] = ultima
+                try:
+                    dias = (datetime.now(TIMEZONE).date()
+                            - datetime.strptime(ultima[:10], "%Y-%m-%d").date()).days
+                except ValueError:
+                    dias = None
+                if dias is not None and dias > 1:
+                    resultado["aviso_atualizacao"] = (
+                        f"ULTIMA CARGA: {ultima}. Fonte com {dias} dias "
+                        "desde o ultimo snapshot; nao representa dados atuais."
+                    )
     return resultado
