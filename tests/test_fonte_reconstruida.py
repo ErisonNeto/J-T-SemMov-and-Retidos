@@ -67,6 +67,8 @@ class TestReconstructionSource(unittest.TestCase):
         self.assertIn("FROM jt_reconstrucao.painel_detalhe_v1 AS d", sql)
         self.assertNotIn("FROM public.sem_mov_retidos_detalhe AS d", sql)
         self.assertNotIn("NOT EXISTS", sql)
+        self.assertIn("SUM(d.pedidos)", sql)
+        self.assertNotIn("COUNT(DISTINCT NULLIF(BTRIM(d.remessa)", sql)
         codigos = session.calls[1]["params"][1]
         self.assertIn("961621", codigos)
         self.assertIn("961273", codigos)
@@ -100,6 +102,8 @@ class TestReconstructionSource(unittest.TestCase):
             )
         self.assertEqual(saida["pacotes_unicos"], 8)
         self.assertEqual(saida["acumulado"], 11)
+        self.assertIn("FILTER (WHERE d.pedidos >= 0)",
+                      session.calls[0]["sql"])
         self.assertIn("FROM jt_reconstrucao.painel_detalhe_v1 AS d",
                       session.calls[0]["sql"])
 
@@ -114,6 +118,8 @@ class TestReconstructionSource(unittest.TestCase):
                 "2026-12-02", ["961621"]
             )
         self.assertEqual(result["atual"]["unicos_4"], 5)
+        self.assertIn("aging > 3 AND pedidos >= 0", session.calls[0]["sql"])
+        self.assertIn("aging > 10 AND pedidos >= 0", session.calls[0]["sql"])
         self.assertIn("FROM jt_reconstrucao.painel_detalhe_v1 AS d",
                       session.calls[0]["sql"])
 
@@ -125,6 +131,8 @@ class TestLegacyDefault(unittest.TestCase):
             a = importlib.reload(arquivos)
             self.assertEqual(a._DETALHE_TABLE, "public.sem_mov_retidos_detalhe")
             self.assertEqual(a._VOLUME_TABLE, "public.jt_outlet_volume_diario")
+            self.assertIn("COUNT(DISTINCT", a._EXPRESSAO_PEDIDOS_RESUMO)
+            self.assertEqual(a._CONDICAO_UNICO, "COALESCE(d.pedidos, 0) > 0")
             self.assertIn("NOT EXISTS", a._SQL_EXCLUSAO)
 
 
