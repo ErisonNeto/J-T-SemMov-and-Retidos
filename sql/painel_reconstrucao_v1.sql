@@ -10,13 +10,34 @@
 CREATE SCHEMA IF NOT EXISTS jt_reconstrucao;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS jt_reconstrucao.painel_detalhe_v1 AS
-WITH g_agrupada AS (
+WITH gestao_origem AS (
+    SELECT base_codigo::text, base_nome::text, rm::text, sc::text, uf::text
+    FROM public.jt_gestao_bases
+    UNION ALL
+    -- Fontes: planilha "Gestao de colaboradores_Responsaveis atuais_GP-PA(8).xlsx".
+    -- F LRJ-AP ativa, da Alana. NAO e LRJ-AP (961446), desativada.
+    SELECT '961273', 'F LRJ-AP', 'ORLEAN DA SILVA DO NASCIMENTO',
+           'ALANA OLIVEIRA DO NASCIMENTO', 'AP'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM public.jt_gestao_bases
+        WHERE BTRIM(base_codigo::text) = '961273'
+    )
+    UNION ALL
+    -- F CPP-PA tem gestor confirmado, mas status "Aguardando Inicio";
+    -- manter essa observacao na homologacao.
+    SELECT '961640', 'F CPP-PA', 'ORLEAN DA SILVA DO NASCIMENTO',
+           'ANA BEATRIZ SOARES DA CUNHA', 'PA'
+    WHERE NOT EXISTS (
+        SELECT 1 FROM public.jt_gestao_bases
+        WHERE BTRIM(base_codigo::text) = '961640'
+    )
+), g_agrupada AS (
     SELECT BTRIM(base_codigo::text) AS base_codigo,
            MIN(base_nome::text) AS base_nome,
            MIN(rm::text) AS rm,
            MIN(sc::text) AS sc,
            MIN(uf::text) AS uf
-    FROM public.jt_gestao_bases
+    FROM gestao_origem
     WHERE NULLIF(BTRIM(base_codigo::text), '') IS NOT NULL
     GROUP BY BTRIM(base_codigo::text)
     -- Sem escolher arbitrariamente o responsavel quando houver conflito.
