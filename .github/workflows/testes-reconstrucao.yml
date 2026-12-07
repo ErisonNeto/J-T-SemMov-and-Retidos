@@ -21,7 +21,7 @@ jobs:
           python -m pip install 'pglast>=7,<9'
           python -m unittest discover -s tests -p 'test_sql_reconstrucao.py' -v
       - name: Sintaxe de Python
-        run: python -m compileall -q arquivos.py preparar_fonte_painel.py validar_percentuais_orlean.py diagnosticar_pedidos_jms.py verificar_api_reconstrucao.py
+        run: python -m compileall -q arquivos.py preparar_fonte_painel.py validar_percentuais_orlean.py diagnosticar_pedidos_jms.py verificar_api_reconstrucao.py testar_dashboard_reconstruido.py
       - name: Fonte nova x legado (JT API simulada)
         run: python -m unittest discover -s tests -p 'test_fonte_reconstruida.py' -v
       - name: F TCM e atribuicoes
