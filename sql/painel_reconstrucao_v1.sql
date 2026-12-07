@@ -57,6 +57,7 @@ WITH gestao_origem AS (
     HAVING COUNT(DISTINCT base_codigo) = 1
 ), candidatos_sem_mov AS (
     SELECT s.data, s.remessa, s.ultima_movimentacao, s.arquivo_origem,
+           BTRIM(s.dados_originais->>'C') AS pedidos_txt,
            COALESCE(c.base_codigo, n.base_codigo) AS base_codigo
     FROM jt_reconstrucao.sem_mov AS s
     LEFT JOIN g_agrupada AS c
@@ -70,7 +71,7 @@ WITH gestao_origem AS (
     SELECT 'sem_mov'::text AS indicador, s.data, s.remessa,
            s.base_codigo,
            (s.data - s.ultima_movimentacao)::integer AS aging_valor,
-           s.arquivo_origem
+           s.arquivo_origem, s.pedidos_txt
     FROM candidatos_sem_mov AS s
     JOIN g_agrupada AS g ON g.base_codigo = s.base_codigo
     WHERE UPPER(g.rm) LIKE '%ORLEAN%'
@@ -83,7 +84,7 @@ WITH gestao_origem AS (
     SELECT 'retidos'::text, r.data, r.remessa,
            g.base_codigo,
            r.atraso_dias::integer AS aging_valor,
-           r.arquivo_origem
+           r.arquivo_origem, BTRIM(r.dados_originais->>'B') AS pedidos_txt
     FROM jt_reconstrucao.retidos AS r
     JOIN g_agrupada AS g
       ON g.base_codigo = BTRIM(r.base_codigo)
@@ -93,7 +94,40 @@ WITH gestao_origem AS (
       AND r.atraso_dias IS NOT NULL
 )
 SELECT f.indicador, f.data, f.base_codigo, f.remessa,
-       f.aging_valor, 1::bigint AS pedidos, 1::bigint AS linhas,
+       f.aging_valor,
+       -- Pedidos nao e sempre 1 por remessa: Sem Mov C, Retidos B.
+       -- Falha fechada para textos invalidos, auditados apos o refresh.
+       CASE
+           WHEN f.pedidos_txt ~ '^[0-9]+([.,]0+)?
+FROM fonte AS f
+WHERE NULLIF(BTRIM(f.remessa), '') IS NOT NULL
+  AND NOT EXISTS (
+      SELECT 1 FROM public.jt_arbitragem_ocorrencias AS a
+      WHERE BTRIM(a.remessa) = BTRIM(f.remessa)
+        AND NULLIF(BTRIM(a.remessa), '') IS NOT NULL
+        AND a.tipo IN ('Avaria', 'Extravio', 'PNR')
+        AND UPPER(BTRIM(COALESCE(a.status, ''))) IN
+              ('PROCESSO ENCERRADO', 'ARBITRAGEM FINALIZADA')
+        AND (
+            NULLIF(BTRIM(a.fechada_em::text), '') IS NULL
+            OR (
+                LEFT(BTRIM(a.fechada_em::text), 10)
+                   ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+                AND LEFT(BTRIM(a.fechada_em::text), 10)::date <= f.data
+            )
+            OR LEFT(BTRIM(a.fechada_em::text), 10)
+               !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+        )
+  )
+WITH NO DATA;
+
+-- Indices sao criados apos o primeiro REFRESH pelo script Python.
+-- A view NAO sera consumida no Render ate JT_DATA_SOURCE=reconstrucao.
+
+           THEN SPLIT_PART(REPLACE(f.pedidos_txt, ',', '.'), '.', 1)::bigint
+           ELSE NULL
+       END AS pedidos,
+       1::bigint AS linhas,
        f.arquivo_origem
 FROM fonte AS f
 WHERE NULLIF(BTRIM(f.remessa), '') IS NOT NULL
