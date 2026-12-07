@@ -102,12 +102,30 @@ def auditar_painel(cur):
     if duplicata:
         raise RuntimeError(f"Duplicacao por data/indicador/remessa: {duplicata}; ROLLBACK.")
     cur.execute(f"""
-        SELECT COUNT(*) FILTER (WHERE indicador='sem_mov' AND aging_valor IS NULL)::bigint,
-               COUNT(*) FILTER (WHERE indicador='retidos' AND aging_valor IS NULL)::bigint
+        SELECT COUNT(*) FILTER (WHERE aging_valor IS NULL)::bigint,
+               COUNT(*) FILTER (WHERE pedidos IS NULL OR pedidos < 1)::bigint,
+               COUNT(*)::bigint, COALESCE(SUM(pedidos), 0)::bigint
         FROM {VIEW}
     """)
-    if any(cur.fetchone()):
-        raise RuntimeError("Aging nulo no painel; ROLLBACK.")
+    sem_aging, sem_pedidos, linhas, pedidos = cur.fetchone()
+    print(f"PESO JMS: {linhas:,} linhas e {pedidos:,} pedidos "
+          f"(Sem Mov coluna C, Retidos coluna B).")
+    if sem_aging or sem_pedidos or pedidos < linhas:
+        raise RuntimeError(
+            f"JMS invalido: sem_aging={sem_aging}, "
+            f"pedidos_nulos_ou_zero={sem_pedidos}, pedidos={pedidos}, "
+            f"linhas={linhas}; ROLLBACK."
+        )
+    cur.execute(f"""
+        SELECT indicador, data, COUNT(*)::bigint AS linhas,
+               SUM(pedidos)::bigint AS pedidos
+        FROM {VIEW}
+        GROUP BY indicador, data ORDER BY indicador, data
+    """)
+    print("CONFERENCIA POR DIA: PONDERACAO JMS")
+    for indicador, data, linhas, pedidos in cur.fetchall():
+        print(f"  {indicador} {data}: {linhas:,} remessas; "
+              f"{pedidos:,} pedidos")
     return resultado
 
 
