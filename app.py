@@ -3,6 +3,7 @@ import csv
 import io
 from pathlib import Path
 
+import arquivos
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -142,6 +143,19 @@ def percentuais_da_volumetria(raw, volume, inicio, fim, uf='', sc='', base='', e
         if valor:
             subset = subset[subset[campo] == valor]
 
+    # Exige denominador POR BASE/DIA no modo reconstruido. Cobertura apenas
+    # por data permite percentuais falsos quando DC/CD ou bases antigas nao
+    # aparecem no Outlet, mas entram no numerador do JMS.
+    denominador_por_base_dia = {}
+    if arquivos._DATA_SOURCE == 'reconstrucao':
+        volumes_por_par = vol.groupby(['data', 'base_codigo'], dropna=False)[
+            ['coletada', 'saida_entrega']
+        ].sum()
+        denominador_por_base_dia = {
+            (str(data), str(codigo)): int(linha.coletada + linha.saida_entrega)
+            for (data, codigo), linha in volumes_por_par.iterrows()
+        }
+
     pendencias = []
     for indicador, chave, limiar in [
         ('sem_mov', 'sem_mov', 3),
@@ -167,6 +181,38 @@ def percentuais_da_volumetria(raw, volume, inicio, fim, uf='', sc='', base='', e
         ]
         pedidos = int(recorte['pedidos'].sum())
         saida[chave]['pedidos'] = pedidos
+
+        if arquivos._DATA_SOURCE == 'reconstrucao' and not recorte.empty:
+            # Cada pedido positivo precisa de uma referencia Outlet J+M
+            # estritamente positiva para a mesma base e data.
+            por_par = recorte.groupby(
+                ['data', 'base_codigo'], dropna=False
+            )['pedidos'].sum()
+            descobertos = [
+                (str(data), str(codigo), int(qtd))
+                for (data, codigo), qtd in por_par.items()
+                if int(qtd) > 0 and denominador_por_base_dia.get(
+                    (str(data), str(codigo)), 0
+                ) <= 0
+            ]
+            if descobertos:
+                saida[chave]['pendencias_outlet'] = len(descobertos)
+                saida[chave]['pedidos_sem_volume'] = sum(
+                    qtd for _, _, qtd in descobertos
+                )
+                amostras = ', '.join(
+                    f'{dia}/{cod}' for dia, cod, _ in descobertos[:3]
+                )
+                pendencias.append(
+                    f"{chave}: {len(descobertos)} base(s)-dia com "
+                    f"{saida[chave]['pedidos_sem_volume']} pedidos Aging 4+ "
+                    f"sem Outlet J+M correspondente "
+                    f"(amostra: {amostras}). Taxa indisponivel"
+                )
+                # Preserva numero de pedidos como dado exploratorio, sem
+                # exibir percentual/meta enganoso.
+                continue
+
         saida[chave]['percentual'] = round(
             100 * pedidos / denominador, 2
         )
