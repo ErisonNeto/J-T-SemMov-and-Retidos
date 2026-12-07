@@ -46,6 +46,17 @@ _VOLUME_TABLE = (
     if _DATA_SOURCE == "reconstrucao" else "public.jt_outlet_volume_diario"
 )
 
+# Confirmados na planilha Gestao de colaboradores GP-PA(8), 04/12/2026.
+# F LRJ != LRJ-AP 961446. F NPG-PA ainda sem RM/S/C confirmado.
+_OVERRIDES_ORLEAN = {
+    "961273": {"base_nome": "F LRJ-AP", "rm": "ORLEAN DA SILVA DO NASCIMENTO",
+               "sc": "ALANA OLIVEIRA DO NASCIMENTO", "uf": "AP", "regional": "GP"},
+    "961640": {"base_nome": "F CPP-PA", "rm": "ORLEAN DA SILVA DO NASCIMENTO",
+               "sc": "ANA BEATRIZ SOARES DA CUNHA", "uf": "PA", "regional": "GP"},
+    "961621": {"base_nome": "F TCM-PA", "rm": "ORLEAN DA SILVA DO NASCIMENTO",
+               "sc": "FERNANDO SILVA OLIVEIRA", "uf": "PA", "regional": "GP"},
+}
+
 _lock = threading.Lock()
 _cache_df: pd.DataFrame | None = None
 _cache_until = 0.0
@@ -188,6 +199,21 @@ def _consultar_resumo() -> pd.DataFrame:
                     field: str(origem.get(field) or "").strip()
                     for field in ("base_nome", "rm", "sc", "uf", "regional")
                 }
+
+        if _DATA_SOURCE == "reconstrucao":
+            for cod, aprovado in _OVERRIDES_ORLEAN.items():
+                existente = gestao.get(cod)
+                if existente:
+                    norm = lambda x: "".join(str(x or "").upper().split())
+                    if norm(existente["base_nome"]) != norm(aprovado["base_nome"]):
+                        raise RuntimeError(
+                            f"Gestao {cod}: nome divergente da planilha conferida."
+                        )
+                    if "ORLEAN" not in str(existente["rm"]).upper():
+                        raise RuntimeError(
+                            f"Gestao {cod}: RM divergente da planilha conferida."
+                        )
+                gestao[cod] = dict(aprovado)
 
         if not gestao:
             raise RuntimeError(
@@ -571,7 +597,23 @@ def carregar_volumetria() -> tuple[pd.DataFrame, str | None]:
                 for campo in gc:
                     g[campo] = g[campo].fillna("").astype(str).str.strip()
                 if _DATA_SOURCE == "reconstrucao":
-                    g.loc[g["base_codigo"] == "961621", "sc"] = "FERNANDO SILVA OLIVEIRA"
+                    for cod, aprovado in _OVERRIDES_ORLEAN.items():
+                        existing = g[g["base_codigo"] == cod]
+                        if not existing.empty:
+                            if not existing["rm"].str.contains(
+                                "ORLEAN", case=False, na=False
+                            ).all():
+                                raise RuntimeError(
+                                    f"Gestao Outlet {cod}: RM conflitante."
+                                )
+                            g.loc[g["base_codigo"] == cod, ["rm", "sc", "uf"]] = [
+                                aprovado["rm"], aprovado["sc"], aprovado["uf"]
+                            ]
+                        else:
+                            g = pd.concat([g, pd.DataFrame([{
+                                "base_codigo": cod, "rm": aprovado["rm"],
+                                "sc": aprovado["sc"], "uf": aprovado["uf"],
+                            }])], ignore_index=True)
                 g = g[
                     g["rm"].str.contains("ORLEAN", case=False, na=False)
                     & ~g["sc"].map(sc_excluido)
