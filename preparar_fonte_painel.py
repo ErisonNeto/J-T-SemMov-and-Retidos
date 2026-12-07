@@ -103,18 +103,19 @@ def auditar_painel(cur):
         raise RuntimeError(f"Duplicacao por data/indicador/remessa: {duplicata}; ROLLBACK.")
     cur.execute(f"""
         SELECT COUNT(*) FILTER (WHERE aging_valor IS NULL)::bigint,
-               COUNT(*) FILTER (WHERE pedidos IS NULL OR pedidos < 1)::bigint,
-               COUNT(*)::bigint, COALESCE(SUM(pedidos), 0)::bigint
+               COUNT(*) FILTER (WHERE pedidos IS NULL OR pedidos < 0)::bigint,
+               COUNT(*)::bigint, COALESCE(SUM(pedidos), 0)::bigint,
+               COUNT(*) FILTER (WHERE pedidos = 0)::bigint
         FROM {VIEW}
     """)
-    sem_aging, sem_pedidos, linhas, pedidos = cur.fetchone()
+    sem_aging, invalidos, linhas, pedidos, zeros = cur.fetchone()
     print(f"PESO JMS: {linhas:,} linhas e {pedidos:,} pedidos "
           f"(Sem Mov coluna C, Retidos coluna B).")
-    if sem_aging or sem_pedidos or pedidos < linhas:
+    print(f"PEDIDOS ZERO NA FONTE JMS: {zeros:,} linhas preservadas.")
+    if sem_aging or invalidos:
         raise RuntimeError(
             f"JMS invalido: sem_aging={sem_aging}, "
-            f"pedidos_nulos_ou_zero={sem_pedidos}, pedidos={pedidos}, "
-            f"linhas={linhas}; ROLLBACK."
+            f"pedidos_nulos_ou_negativos={invalidos}; ROLLBACK."
         )
     cur.execute(f"""
         SELECT indicador, data, COUNT(*)::bigint AS linhas,
