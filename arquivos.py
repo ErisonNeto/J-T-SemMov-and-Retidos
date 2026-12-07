@@ -142,6 +142,22 @@ AND NOT EXISTS (
 
 # A materializacao v1 ja aplicou a exclusao de arbitragens finalizadas.
 _SQL_EXCLUSAO = "" if _DATA_SOURCE == "reconstrucao" else _FILTRO_ARBITRAGEM_FINAL_SQL
+# Pedidos zero no JMS nao apagam a remessa: afetam so o volume.
+_CONDICAO_UNICO = (
+    "d.pedidos >= 0" if _DATA_SOURCE == "reconstrucao"
+    else "COALESCE(d.pedidos, 0) > 0"
+)
+_CONDICAO_UNICO_SEMANA = (
+    "pedidos >= 0" if _DATA_SOURCE == "reconstrucao" else "pedidos > 0"
+)
+_EXPRESSAO_PEDIDOS_RESUMO = (
+    "COALESCE(SUM(d.pedidos), 0)::bigint"
+    if _DATA_SOURCE == "reconstrucao"
+    else (
+        "COUNT(DISTINCT NULLIF(BTRIM(d.remessa), '')) "
+        "FILTER (WHERE COALESCE(d.pedidos, 0) > 0)::bigint"
+    )
+)
 
 
 def _consultar_resumo() -> pd.DataFrame:
@@ -234,9 +250,7 @@ def _consultar_resumo() -> pd.DataFrame:
                    d.data::text AS data,
                    COALESCE(d.base_codigo, '') AS base_codigo,
                    COALESCE(d.aging_valor, 0)::int AS aging_valor,
-                   COUNT(DISTINCT NULLIF(BTRIM(d.remessa), ''))
-                        FILTER (WHERE COALESCE(d.pedidos, 0) > 0)::bigint
-                        AS pedidos,
+                   {_EXPRESSAO_PEDIDOS_RESUMO} AS pedidos,
                    COUNT(*)::bigint AS linhas
             FROM {_DETALHE_TABLE} AS d
             WHERE d.data >= %s::date
@@ -330,11 +344,11 @@ def consultar_contagem_remessas(
         SELECT CASE WHEN GROUPING(d.data) = 1
                     THEN NULL ELSE d.data::text END AS data,
                COUNT(DISTINCT NULLIF(BTRIM(d.remessa), ''))
-                   FILTER (WHERE COALESCE(d.pedidos, 0) > 0)::bigint
+                   FILTER (WHERE {_CONDICAO_UNICO})::bigint
                    AS pacotes_unicos,
                COALESCE(SUM(d.pedidos), 0)::bigint AS acumulado,
                COUNT(*) FILTER (
-                   WHERE COALESCE(d.pedidos, 0) > 0
+                   WHERE {_CONDICAO_UNICO}
                      AND NULLIF(BTRIM(d.remessa), '') IS NULL
                )::bigint AS sem_remessa
         FROM {_DETALHE_TABLE} AS d
@@ -426,16 +440,16 @@ def consultar_remessas_unicas_semanas(
         )
         SELECT periodo,
                COUNT(DISTINCT remessa)
-                   FILTER (WHERE aging > 3 AND pedidos > 0)::bigint AS unicos_4,
+                   FILTER (WHERE aging > 3 AND {_CONDICAO_UNICO_SEMANA})::bigint AS unicos_4,
                COUNT(DISTINCT remessa)
-                   FILTER (WHERE aging > 10 AND pedidos > 0)::bigint AS unicos_11,
+                   FILTER (WHERE aging > 10 AND {_CONDICAO_UNICO_SEMANA})::bigint AS unicos_11,
                COALESCE(SUM(pedidos) FILTER (WHERE aging > 3), 0)::bigint
                    AS acumulado_4,
                COALESCE(SUM(pedidos) FILTER (WHERE aging > 10), 0)::bigint
                    AS acumulado_11,
-               COUNT(*) FILTER (WHERE aging > 3 AND pedidos > 0
+               COUNT(*) FILTER (WHERE aging > 3 AND {_CONDICAO_UNICO_SEMANA}
                    AND remessa IS NULL)::bigint AS sem_remessa_4,
-               COUNT(*) FILTER (WHERE aging > 10 AND pedidos > 0
+               COUNT(*) FILTER (WHERE aging > 10 AND {_CONDICAO_UNICO_SEMANA}
                    AND remessa IS NULL)::bigint AS sem_remessa_11
         FROM recorte
         GROUP BY periodo
