@@ -3,6 +3,7 @@ import csv
 import io
 from pathlib import Path
 
+import arquivos
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -142,6 +143,19 @@ def percentuais_da_volumetria(raw, volume, inicio, fim, uf='', sc='', base='', e
         if valor:
             subset = subset[subset[campo] == valor]
 
+    # Exige denominador POR BASE/DIA no modo reconstruido. Cobertura apenas
+    # por data permite percentuais falsos quando DC/CD ou bases antigas nao
+    # aparecem no Outlet, mas entram no numerador do JMS.
+    denominador_por_base_dia = {}
+    if arquivos._DATA_SOURCE == 'reconstrucao':
+        volumes_por_par = vol.groupby(['data', 'base_codigo'], dropna=False)[
+            ['coletada', 'saida_entrega']
+        ].sum()
+        denominador_por_base_dia = {
+            (str(data), str(codigo)): int(linha.coletada + linha.saida_entrega)
+            for (data, codigo), linha in volumes_por_par.iterrows()
+        }
+
     pendencias = []
     for indicador, chave, limiar in [
         ('sem_mov', 'sem_mov', 3),
@@ -167,6 +181,38 @@ def percentuais_da_volumetria(raw, volume, inicio, fim, uf='', sc='', base='', e
         ]
         pedidos = int(recorte['pedidos'].sum())
         saida[chave]['pedidos'] = pedidos
+
+        if arquivos._DATA_SOURCE == 'reconstrucao' and not recorte.empty:
+            # Cada pedido positivo precisa de uma referencia Outlet J+M
+            # estritamente positiva para a mesma base e data.
+            por_par = recorte.groupby(
+                ['data', 'base_codigo'], dropna=False
+            )['pedidos'].sum()
+            descobertos = [
+                (str(data), str(codigo), int(qtd))
+                for (data, codigo), qtd in por_par.items()
+                if int(qtd) > 0 and denominador_por_base_dia.get(
+                    (str(data), str(codigo)), 0
+                ) <= 0
+            ]
+            if descobertos:
+                saida[chave]['pendencias_outlet'] = len(descobertos)
+                saida[chave]['pedidos_sem_volume'] = sum(
+                    qtd for _, _, qtd in descobertos
+                )
+                amostras = ', '.join(
+                    f'{dia}/{cod}' for dia, cod, _ in descobertos[:3]
+                )
+                pendencias.append(
+                    f"{chave}: {len(descobertos)} base(s)-dia com "
+                    f"{saida[chave]['pedidos_sem_volume']} pedidos Aging 4+ "
+                    f"sem Outlet J+M correspondente "
+                    f"(amostra: {amostras}). Taxa indisponivel"
+                )
+                # Preserva numero de pedidos como dado exploratorio, sem
+                # exibir percentual/meta enganoso.
+                continue
+
         saida[chave]['percentual'] = round(
             100 * pedidos / denominador, 2
         )
@@ -632,16 +678,20 @@ def comparacao_pacotes_unicos(
     data_final: str = '',
     uf: str = '', sc: str = '', base: str = '',
 ):
-    """Remessas unicas dentro de cada semana dos KPIs 4+ e 11+ dias.
+    """Remessas unicas e variacao entre dois periodos de IGUAL duracao.
 
-    As duas semanas sao deduplicadas separadamente; acumulado oficial
-    continua vindo da consulta de dashboard.
+    1 dia selecionado compara com 1 dia anterior; 7 dias com 7 dias.
+    COUNT(DISTINCT remessa) independente por periodo: remessa repetida
+    entre dias conta uma vez, mas uma remessa presente nas duas semanas
+    conta uma vez em cada. Acumulado fica independente.
     """
     raw = carregar()
     inicio, fim, _ = resolver_periodo(raw, indicador, data_inicial, data_final)
     retorno = {
         "anterior": {"acima_3": None, "acima_10": None},
         "atual": {"acima_3": None, "acima_10": None},
+        "variacao": {"acima_3": None, "acima_10": None},
+        "periodos": {},
         "aviso": "",
     }
     if inicio is None or fim is None:
@@ -650,6 +700,21 @@ def comparacao_pacotes_unicos(
     dias = (fim - inicio).days + 1
     fim_anterior = inicio - timedelta(days=1)
     inicio_anterior = fim_anterior - timedelta(days=dias - 1)
+    datas_carregadas = set(datas_disponiveis(raw, indicador))
+    completos = {
+        "anterior": all(d in datas_carregadas
+                         for d in datas_entre(inicio_anterior, fim_anterior)),
+        "atual": all(d in datas_carregadas
+                      for d in datas_entre(inicio, fim)),
+    }
+    retorno["periodos"] = {
+        "anterior_inicio": inicio_anterior.isoformat(),
+        "anterior_fim": fim_anterior.isoformat(),
+        "atual_inicio": inicio.isoformat(),
+        "atual_fim": fim.isoformat(),
+        "anterior_completo": completos["anterior"],
+        "atual_completo": completos["atual"],
+    }
     df = filtrar(raw, indicador, uf, sc, base)
     codigos = sorted({
         str(x) for x in df.loc[
@@ -687,10 +752,29 @@ def comparacao_pacotes_unicos(
                     avisos.append(f"{periodo} {sufixo}+ com remessa em branco")
                 else:
                     retorno[periodo][chave] = consultado[f"unicos_{sufixo}"]
+        # Contagem DISTINTA por periodo. A mesma remessa pode aparecer
+        # uma vez em cada semana, mas nunca duas vezes na MESMA semana.
+        # Variação é calculada exclusivamente entre remessas UNICAS,
+        # nunca pela soma de pedidos/snapshots (acumulado).
+        if not completos["anterior"] or not completos["atual"]:
+            avisos.append(
+                "Periodo anterior ou atual sem todos os dias carregados; "
+                "variacao de remessas unicas indisponivel"
+            )
+        else:
+            for chave in ("acima_3", "acima_10"):
+                anterior = retorno["anterior"][chave]
+                atual = retorno["atual"][chave]
+                retorno["variacao"][chave] = variacao(atual, anterior)
+                if anterior == 0 and atual and retorno["variacao"][chave] is None:
+                    avisos.append(
+                        f"{chave}: periodo anterior com zero remessas; "
+                        "variacao percentual indefinida"
+                    )
         retorno["aviso"] = "; ".join(avisos)
     except Exception:
         retorno["aviso"] = (
-            "Nao foi possivel conferir os pacotes unicos das semanas "
+            "Nao foi possivel conferir os pacotes unicos dos periodos "
             "no PostgreSQL. Valores nao estimados."
         )
     return retorno

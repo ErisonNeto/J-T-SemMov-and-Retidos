@@ -144,13 +144,23 @@ function renderVolumetria(d){
  $('#pctSemMov').textContent=pct(sem.percentual);
  $('#pctSemMovInfo').textContent=sem.pedidos===null||sem.pedidos===undefined
   ?'Sem dados suficientes para calcular'
-  :fmt(sem.pedidos)+' pedidos com 4+ dias sem movimentação ÷ '+fmt(v.total)+' volumes';
+  :sem.percentual==null
+   ?fmt(sem.pedidos)+' pedidos com 4+ dias; taxa indisponível'
+      +(sem.pendencias_outlet?' ('+fmt(sem.pedidos_sem_volume)+' pedidos sem Outlet em '+fmt(sem.pendencias_outlet)+' bases-dia)':'')
+   :fmt(sem.pedidos)+' pedidos com 4+ dias sem movimentação ÷ '+fmt(v.total)+' volumes';
  metaKpi($('#pctSemMovMeta'),sem);
  for(const [id,item] of [['pctSemMov',sem],['pctRetidos',ret]]){const el=$('#'+id);el.classList.remove('good','warning','bad');if(item.percentual!=null&&item.meta_percentual!=null)el.classList.add(item.percentual<=item.meta_percentual?'good':item.percentual<=item.minimo_percentual?'warning':'bad');}
  $('#pctRetidos').textContent=pct(ret.percentual);
  $('#pctRetidosInfo').textContent=ret.pedidos===null||ret.pedidos===undefined
   ?'Sem dados suficientes para calcular'
-  :fmt(ret.pedidos)+' pedidos com 4+ dias de tempo retido ÷ '+fmt(v.total)+' volumes';
+  :ret.percentual==null
+   ?fmt(ret.pedidos)+(d.fonte?.modo_fonte==='reconstrucao'
+      ?' pedidos com 4+ dias de atraso previsto (N), não retenção X; taxa indisponível'
+      :' pedidos com 4+ dias; taxa indisponível')
+      +(ret.pendencias_outlet?' ('+fmt(ret.pedidos_sem_volume)+' pedidos sem Outlet em '+fmt(ret.pendencias_outlet)+' bases-dia)':'')
+   :fmt(ret.pedidos)+(d.fonte?.modo_fonte==='reconstrucao'
+    ?' pedidos com 4+ dias de ATRASO após entrega prevista (N), não retenção física X'
+    :' pedidos com 4+ dias de tempo retido')+' ÷ '+fmt(v.total)+' volumes';
  metaKpi($('#pctRetidosMeta'),ret);
  $('#volAviso').textContent=v.aviso||'';
  $('#volAviso').classList.toggle('hidden',!v.aviso);
@@ -166,11 +176,16 @@ async function loadComparacaoUnicos(request){
     $('#'+prefixo+'Unique'+corte).textContent=fmt(valores['acima_'+corte]);
    }
   }
+  for(const corte of ['3','10']){
+   const mudanca=varHtml(resultado.variacao?.['acima_'+corte]);
+   const el=$('#varUnique'+corte);el.textContent=mudanca.text;el.className=mudanca.cls;
+  }
   $('#comparisonUniqueAviso').textContent=resultado.aviso
    ?'Pacotes únicos: '+resultado.aviso
-   :'Pacotes únicos: cada remessa é contada uma vez por semana, após excluir arbitragens encerradas.';
+   :'Cada remessa entra só uma vez em cada período. Variação de únicos e acumulado são indicadores separados.';
  }catch(e){
   if(request!==state.request)return;
+  for(const corte of ['3','10'])$('#varUnique'+corte).textContent='—';
   $('#comparisonUniqueAviso').textContent='Pacotes únicos indisponíveis: confira o PostgreSQL e a JT API.';
  }
 }
@@ -179,16 +194,22 @@ function renderKpis(d){
  const atualLabel=p.semana_atual||'Período atual',anteriorLabel=p.semana_anterior||'Período anterior';
  const semanal=!!(p.semana_atual&&p.semana_anterior);
  $('#refDate').textContent=fmtRange(p.inicio,p.fim);
+ if(d.fonte?.modo_fonte==='reconstrucao'){
+  $('#indicatorDesc').textContent=state.indicador==='retidos'
+   ?'Retidos em homologação: base disponível de 23/11 a 02/12/2026; datas dos snapshots ainda inferidas, pendentes de confirmação no JMS. A contagem usa atraso após entrega prevista (coluna N), não dias de retenção física (X).'
+   :'Sem Mov em homologação: base disponível de 23/11 a 02/12/2026; Aging calculado por data do relatório (A) menos última movimentação (M).';
+  $('#indicatorDesc').textContent+=' As taxas ficam indisponíveis onde falta Outlet; este período ainda não é KPI oficial.';
+ }
  $('#basesVarHead').textContent=semanal?'Variação semanal':'Variação do período';
  ['3','10'].forEach(c=>{
   const m=d.metrics['acima_'+c],v=varHtml(m.variacao);
   $('#prev'+c).textContent=fmt(m.anterior);
   $('#cur'+c).textContent=fmt(m.atual);
   $('#var'+c).textContent=v.text;
-  $('#var'+c).className=v.cls;
+  $('#var'+c).className='comparison-unique '+v.cls;
   $('#lblPrev'+c).textContent=anteriorLabel+' • '+fmtRange(p.anterior_inicio,p.anterior_fim);
   $('#lblCur'+c).textContent=atualLabel+' • '+fmtRange(p.inicio,p.fim);
-  $('#lblVar'+c).textContent=semanal?'Variação semanal':'Variação do período';
+  $('#lblVar'+c).textContent='Variação de remessas únicas';
   meta($('#meta'+c),m.meta,m.atual);
  });
  const faltaAtual=p.faltantes_atual||[],faltaAnterior=p.faltantes_anterior||[];
@@ -228,6 +249,7 @@ function limparResultadosAoFiltrar(){
   for(const k of ['prev','cur','var'])$('#'+k+c).textContent='—';
   $('#prevUnique'+c).textContent='—';
   $('#curUnique'+c).textContent='—';
+  const uniqueVar=$('#varUnique'+c);uniqueVar.textContent='—';uniqueVar.className='neutral';
  });
  $('#comparisonUniqueAviso').textContent='Pacotes únicos: cada remessa é contada uma vez por semana.';
 }
@@ -250,7 +272,7 @@ function renderSnapshot(d){
   campos.map(k=>'<th class="num">'+fmt(total[k]||0)+'</th>').join('')+'</tr>';
  $('#snapshotNote').textContent=d.aviso||'Comparar somente snapshots da mesma data.';
 }
-async function loadDashboard(){const request=++state.request;++state.agingRequest;state.agingRows=[];state.agingUniqueByDay={};document.body.setAttribute('aria-busy','true');$('#consultaUnicosAviso').textContent='';['#consultaAgingUnicos','#consultaAgingPedidos','#consultaAgingUltimo','#consultaAgingLinhas'].forEach(s=>$(s).textContent='—');limparResultadosAoFiltrar();$('#snapshotBody').innerHTML='<tr><td colspan="9" class="empty">Conferindo remessas do dia final...</td></tr>';$('#snapshotFoot').replaceChildren();$('#loadError').classList.add('hidden');try{if($('#fDataInicial').value>$('#fDataFinal').value){toast('Data inicial não pode ser maior que a final');return}const d=await json('/api/dashboard?'+q());if(request!==state.request)return;const fs=d.fonte||{};$('#sourceStatus').textContent=fs.fonte?fs.fonte+(fs.sincronizado_em?' • Sincronizado: '+new Date(fs.sincronizado_em).toLocaleString('pt-BR'):'')+(fs.consulta_segundos!==undefined?' • Consulta ao banco: '+fmt(fs.consulta_segundos)+' s':''):'';$('#sourceWarning').textContent=fs.aviso||'';$('#sourceWarning').classList.toggle('hidden',!fs.aviso);renderKpis(d);loadComparacaoUnicos(request);renderVolumetria(d);lineChart($('#evolutionChart'),d.evolucao);bars($('#agingBars'),d.aging);renderTables(d);loadAgingConsulta();
+async function loadDashboard(){const request=++state.request;++state.agingRequest;state.agingRows=[];state.agingUniqueByDay={};document.body.setAttribute('aria-busy','true');$('#consultaUnicosAviso').textContent='';['#consultaAgingUnicos','#consultaAgingPedidos','#consultaAgingUltimo','#consultaAgingLinhas'].forEach(s=>$(s).textContent='—');limparResultadosAoFiltrar();$('#snapshotBody').innerHTML='<tr><td colspan="9" class="empty">Conferindo remessas do dia final...</td></tr>';$('#snapshotFoot').replaceChildren();$('#loadError').classList.add('hidden');try{if($('#fDataInicial').value>$('#fDataFinal').value){toast('Data inicial não pode ser maior que a final');return}const d=await json('/api/dashboard?'+q());if(request!==state.request)return;const fs=d.fonte||{};$('#sourceStatus').textContent=fs.fonte?fs.fonte+(fs.sincronizado_em?' • Sincronizado: '+new Date(fs.sincronizado_em).toLocaleString('pt-BR'):'')+(fs.consulta_segundos!==undefined?' • Consulta ao banco: '+fmt(fs.consulta_segundos)+' s':''):'';const avisosFonte=[fs.aviso,fs.aviso_homologacao,fs.aviso_atualizacao].filter(Boolean);$('#sourceWarning').textContent=avisosFonte.join(' | ');$('#sourceWarning').classList.toggle('hidden',avisosFonte.length===0);renderKpis(d);loadComparacaoUnicos(request);renderVolumetria(d);lineChart($('#evolutionChart'),d.evolucao);bars($('#agingBars'),d.aging);renderTables(d);loadAgingConsulta();
 const sp=new URLSearchParams({indicador:state.indicador,data:$('#fDataFinal').value,uf:$('#fUf').value,sc:$('#fSc').value,base:$('#fBase').value});
 json('/api/snapshot?'+sp).then(snapshot=>{if(request===state.request)renderSnapshot(snapshot)}).catch(err=>{
  if(request===state.request){
@@ -262,7 +284,7 @@ json('/api/snapshot?'+sp).then(snapshot=>{if(request===state.request)renderSnaps
 async function switchTab(ind){++state.request;++state.agingRequest;state.indicador=ind;$$('.tab').forEach(x=>{x.classList.toggle('active',x.dataset.indicador===ind);x.setAttribute('aria-pressed',x.dataset.indicador===ind)});const name=ind==='sem_mov'?'Sem Movimentação':'Retidos';$('#indicatorTitle').textContent=name;$('#evolutionTitle').textContent='Evolução diária • '+name;const limiar='4+ dias';
  document.querySelectorAll('.indicador-limiar').forEach(el=>el.textContent=el.tagName==='SPAN' && el.closest('.kpi-head')?'(4 dias ou mais)':limiar);
  $('#indicatorDesc').textContent='Pedidos com aging de '+'4 dias ou mais'+' e corte adicional de 11+ dias • R/M Orlean';
- $('#downloadBtn').textContent='Baixar base '+limiar;['3','10'].forEach(c=>{['prev','cur','var'].forEach(k=>$('#'+k+c).textContent='—');$('#meta'+c).textContent='Meta —'});['evolutionChart','agingBars','basesBody','scBody'].forEach(id=>$('#'+id).replaceChildren());['#fUf','#fSc','#fBase'].forEach(s=>$(s).value='');document.body.setAttribute('aria-busy','true');try{await loadFilters(ind);if(state.indicador===ind)await loadDashboard()}catch(e){if(state.indicador===ind){document.body.setAttribute('aria-busy','false');toast('Erro ao carregar filtros. Tente novamente.')}}}
+ $('#downloadBtn').textContent='Baixar base '+limiar;['3','10'].forEach(c=>{['prev','cur','var'].forEach(k=>$('#'+k+c).textContent='—');$('#meta'+c).textContent='Meta —';$('#varUnique'+c).textContent='—'});['evolutionChart','agingBars','basesBody','scBody'].forEach(id=>$('#'+id).replaceChildren());['#fUf','#fSc','#fBase'].forEach(s=>$(s).value='');document.body.setAttribute('aria-busy','true');try{await loadFilters(ind);if(state.indicador===ind)await loadDashboard()}catch(e){if(state.indicador===ind){document.body.setAttribute('aria-busy','false');toast('Erro ao carregar filtros. Tente novamente.')}}}
 $$('.tab').forEach(t=>t.onclick=()=>switchTab(t.dataset.indicador));
 ['#fDataInicial','#fDataFinal','#fUf','#fSc','#fBase'].forEach(s=>$(s).onchange=()=>loadDashboard());
 $('#btnClear').onclick=()=>{['#fUf','#fSc','#fBase'].forEach(s=>$(s).value='');$('#fAging').value='acima_3';loadDashboard()};

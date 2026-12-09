@@ -42,8 +42,8 @@
             <optgroup id="grupoAgingAcima" label="Todos acima de X dias"></optgroup>
             <optgroup id="grupoAgingExatos" label="Exatamente X dias"></optgroup>
             <optgroup label="Faixas prontas">
-              <option value="4mais">4 dias ou mais (KPI oficial)</option>
-              <option value="11mais">11 dias ou mais (KPI adicional)</option>
+              <option value="4mais">4 dias ou mais (corte atual, aguardando homologação)</option>
+              <option value="11mais">11 dias ou mais (corte adicional)</option>
               <option value="todos">Todos (1 dia em diante)</option>
               <option value="1a3">1 a 3 dias</option>
               <option value="4a10">4 a 10 dias</option>
@@ -63,7 +63,7 @@
         <div>
           <span class="section-kicker">FERRAMENTA OPERACIONAL</span>
           <h3>Consulta de pacotes por dias de aging <span id="consultaAgingFaixa">• 4 dias ou mais</span></h3>
-          <p>Utiliza data, base, S/C e UF selecionados acima. Consulte todos os pacotes acima de 1, 2, 3... dias, dias exatos ou faixas prontas. Vale para Sem Mov e Retidos. Os KPIs oficiais continuam em 4+ e 11+ dias.</p>
+          <p>Utiliza data, base, S/C e UF selecionados acima. Consulte todos os pacotes acima de 1, 2, 3... dias, dias exatos ou faixas prontas. Vale para Sem Mov e Retidos. Os cartões seguem os cortes de 4+ e 11+ dias enquanto os critérios são homologados com o JMS.</p>
         </div>
         <button type="button" id="btnExportAging" class="download">Exportar consulta CSV</button>
       </div>
@@ -103,7 +103,7 @@
           </div>
         </div>
       </div>
-      <p class="metric-note">Pedidos = soma das quantidades da planilha (podem existir mais pedidos que linhas). Linhas da fonte = quantidade de registros importados, não o total sem duplicidade. Pacotes únicos = cada número de remessa contado uma vez por período ou por dia. O acumulado soma os snapshots; a mesma remessa pode reaparecer em vários dias. Arbitragens encerradas são desconsideradas.</p>
+      <p class="metric-note">Pedidos = soma das quantidades da planilha (podem existir mais pedidos que linhas). Linhas da fonte = quantidade de registros importados, não o total sem duplicidade. Pacotes únicos = cada número de remessa contado uma vez por período ou por dia. O acumulado soma os pedidos ponderados nos snapshots; a mesma remessa pode reaparecer em vários dias. Arbitragens encerradas são desconsideradas conforme os registros disponíveis. Em Retidos reconstruído, o Aging atual representa atraso desde entrega prevista (N), não o tempo de retenção real (X).</p>
     </section>
 
     <p id="sourceStatus" class="hint"></p>
@@ -158,7 +158,7 @@
         <div class="comparison">
           <div><label id="lblPrev3">Semana anterior</label><strong id="prev3">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="prevUnique3">—</b></div></div>
           <div><label id="lblCur3">Semana selecionada</label><strong id="cur3">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="curUnique3">—</b></div></div>
-          <div><label id="lblVar3">Variação semanal</label><strong id="var3">—</strong></div>
+          <div><label id="lblVar3">Variação de remessas únicas</label><strong id="varUnique3">—</strong><small class="comparison-type">Variação do acumulado</small><div id="var3" class="comparison-unique">—</div></div>
         </div>
       </article>
       <article class="kpi-card">
@@ -166,7 +166,7 @@
         <div class="comparison">
           <div><label id="lblPrev10">Semana anterior</label><strong id="prev10">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="prevUnique10">—</b></div></div>
           <div><label id="lblCur10">Semana selecionada</label><strong id="cur10">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="curUnique10">—</b></div></div>
-          <div><label id="lblVar10">Variação semanal</label><strong id="var10">—</strong></div>
+          <div><label id="lblVar10">Variação de remessas únicas</label><strong id="varUnique10">—</strong><small class="comparison-type">Variação do acumulado</small><div id="var10" class="comparison-unique">—</div></div>
         </div>
       </article>
     </section>
@@ -218,7 +218,7 @@
     </section>
 
     <p class="metric-note">Pacotes com arbitragem finalizada (Avaria, Extravio ou PNR) são desconsiderados a partir da data do fechamento, conforme os registros publicados no PostgreSQL. O histórico bruto permanece disponível para auditoria.</p>
-    <p class="metric-note">Comparação semanal: soma dos volumes registrados em cada dia. Uma mesma remessa pode constar em mais de um dia se continuar pendente. A variação é omitida quando falta carga em qualquer dos períodos.</p>
+    <p class="metric-note">Remessas únicas: número de identificadores de remessa distintos no período selecionado, contados uma única vez mesmo que reapareçam em vários dias. A variação principal compara os únicos de dois períodos de mesma duração (por exemplo, 300 → 400 = +33,33%). O acumulado soma os pedidos registrados em cada dia e tem sua própria variação. Não exibimos variação de únicos se houver dias sem carga nos períodos.</p>
     <footer class="dashboard-footer"><span>J&amp;T Express • Qualidade Regional</span><span>R/M Orlean • Sem Mov: 4+ dias • Retidos: 4+ dias • corte adicional: 11+ dias</span></footer>
   </main>
 
