@@ -14,9 +14,62 @@ expedicao/extravio do "Historico > Resumo da qualidade".
 from __future__ import annotations
 
 import sys
+import re
 from preparar_fonte_painel import conectar
 
 VIEW = "jt_reconstrucao.painel_detalhe_v1"
+
+
+def interpretar_retencao_x(valor):
+    """Interpreta SOMENTE valores de dias EXPLICITOS do campo X do JMS.
+
+    Jamais confundir duracao da retencao com dias apos a data prevista (N).
+    Valores compostos, faixas e textos incertos ficam sem interpretacao.
+    """
+    texto = str(valor or "").strip()
+    if not texto:
+        return None
+    achou = re.fullmatch(
+        r"(\\d+)\\s*(?:天滞留|天|dias?|days?|d)?",
+        texto, flags=re.IGNORECASE,
+    )
+    return int(achou.group(1)) if achou else None
+
+
+def amostrar_tempo_retencao(cur, limite=20000):
+    """Compara X e atraso N no conjunto bruto, sem eleger regra oficial."""
+    cur.execute(
+        "SELECT dados_originais->>'X', atraso_dias "
+        "FROM jt_reconstrucao.retidos "
+        "WHERE dados_originais ? 'X' "
+        "ORDER BY data DESC, remessa LIMIT %s", (limite,)
+    )
+    lidos = reconhecidos = divergentes = x3 = x4 = n3 = n4 = 0
+    for valor_x, atraso_n in cur.fetchall():
+        lidos += 1
+        dias_x = interpretar_retencao_x(valor_x)
+        if dias_x is None:
+            continue
+        reconhecidos += 1
+        atraso_n = int(atraso_n or 0)
+        divergentes += int(dias_x != atraso_n)
+        x3 += int(dias_x >= 3)
+        x4 += int(dias_x >= 4)
+        n3 += int(atraso_n >= 3)
+        n4 += int(atraso_n >= 4)
+    print("AMOSTRA RETIDOS (campo X vs atraso desde prevista N): "
+          f"{reconhecidos:,}/{lidos:,} formatos X explicitos reconhecidos.")
+    print(f"  Dias X diferentes do atraso N: {divergentes:,} "
+          f"de {reconhecidos:,} registros analisaveis.")
+    print(f"  3+ dias: retencao X={x3:,}; atraso N={n3:,}.")
+    print(f"  4+ dias: retencao X={x4:,}; atraso N={n4:,}.")
+    print("  AMOSTRA DIAGNOSTICA, NAO KPI: validar no JMS qual campo "
+          "representa o 'retido' operacional antes de calcular como oficial.")
+    return {
+        "lidos": lidos, "interpretados": reconhecidos,
+        "divergentes": divergentes, "x3": x3, "x4": x4,
+        "n3": n3, "n4": n4,
+    }
 
 
 def obter(cur, sql):
@@ -122,6 +175,7 @@ def verificar(cur):
     print("Rafael informou que expedicao e extravios devem ser "
           "desconsiderados no Historico/Resumo da qualidade; nao "
           "modificar o recorte sem confrontar as fontes JMS.")
+    amostrar_tempo_retencao(cur)
     print("RETIDOS: politica de 3+ dias informada por Rafael; "
           "o painel atual usa 4+ dias apos a data prevista. "
           "Nao sao necessariamente a mesma medida.")
