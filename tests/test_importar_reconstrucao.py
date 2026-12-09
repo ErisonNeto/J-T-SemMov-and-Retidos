@@ -52,6 +52,13 @@ class TestReconstrucao(unittest.TestCase):
                     parse_sql(ja_importada)
         self.assertIn("ultima_movimentacao", i.consultas_conflito("sem_mov")[0])
         self.assertIn("prevista_entrega", i.consultas_conflito("retidos")[0])
+        # A mesma remessa pode representar pesos de pedidos diferentes
+        # (C para Sem Mov, B para Retidos). Nao ignorar a divergencia.
+        for indicador, coluna in (("sem_mov", "C"), ("retidos", "B")):
+            dentro, existente = i.consultas_conflito(indicador)
+            self.assertIn(f"dados_originais->>'{coluna}'", dentro)
+            self.assertIn(f"s.dados_originais->>'{coluna}'", existente)
+            self.assertIn(f"atual.dados_originais->>'{coluna}'", existente)
         with self.assertRaises(ValueError):
             i.consultas_conflito("fonte_invalida")
 
