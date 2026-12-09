@@ -43,6 +43,13 @@ class TestReconstrucao(unittest.TestCase):
                 self.assertIn("IS DISTINCT FROM", ja_importada)
                 self.assertIn(f"jt_reconstrucao.{indicador}", ja_importada)
                 self.assertIn("atual.data = s.data", ja_importada)
+                try:
+                    from pglast import parse_sql
+                except ImportError:
+                    pass
+                else:
+                    parse_sql(mesma_fonte)
+                    parse_sql(ja_importada)
         self.assertIn("ultima_movimentacao", i.consultas_conflito("sem_mov")[0])
         self.assertIn("prevista_entrega", i.consultas_conflito("retidos")[0])
         with self.assertRaises(ValueError):
