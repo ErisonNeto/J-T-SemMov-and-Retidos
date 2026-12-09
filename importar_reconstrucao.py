@@ -3,15 +3,18 @@ r"""Importacao NOVA, incremental e isolada de 10 Sem Mov + 10 Retidos.
 
 - Planejamento (sem reler planilhas, sem conectar ao banco):
     python importar_reconstrucao.py --entrada dados --inicio-retidos 2026-11-23
-- Aplicacao (uma leitura operacional de cada XLSX, sem nova auditoria):
-    python importar_reconstrucao.py --entrada dados --inicio-retidos 2026-11-23 --aplicar --confirmar-ordem-retidos
-- Posteriormente, apenas novos arquivos:
-    python importar_reconstrucao.py --entrada dados --filtro "" --novos --inicio-retidos 2026-11-23 --aplicar --confirmar-ordem-retidos
+- Aplicacao (somente apos comprovar cada data com evidencia de filtro JMS):
+    python importar_reconstrucao.py --entrada dados --inicio-retidos 2026-11-23 --aplicar --manifesto-datas-retidos dados/auditoria_do_zero/homologacao_datas_retidos.csv
+- Posteriormente, novos arquivos:
+    python importar_reconstrucao.py --entrada dados --filtro "" --novos --inicio-retidos DATA_INICIAL_DA_CARGA --aplicar --manifesto-datas-retidos CAMINHO_MANIFESTO.csv
 
 Nao usa ZIPs, public.sem_mov_retidos_detalhe, jt_outlet ou endpoints Render.
 Snapshots RETIDOS: os nomes possuem a DATA DE EXPORTACAO, nao a do
 relatorio; a associacao sequencial sugerida EXIGE confirmacao explicita.
-Se as datas nao seguirem a ordem dos nomes, NAO use --confirmar-ordem-retidos.
+A confirmacao sequencial por nome nao habilita mais --aplicar. E obrigatorio
+o manifesto CSV com data real + evidencia JMS para cada XLSX de Retidos.
+O SQL atual nao reescreve cargas anteriores: divergencias exigem recarga
+controlada, para nao mudar historicos silenciosamente.
 """
 from __future__ import annotations
 
