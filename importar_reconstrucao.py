@@ -16,6 +16,7 @@ Se as datas nao seguirem a ordem dos nomes, NAO use --confirmar-ordem-retidos.
 from __future__ import annotations
 
 import argparse
+import csv
 from collections import Counter
 from datetime import date, timedelta
 import getpass
@@ -170,6 +171,58 @@ def plano(entrada, grupos, inicio, audit, mostrar=True):
         print(f"RETIDOS: ordem proposta {inicio} ate {limite}; confirmar pelo JMS.")
         print("ARQUIVOS ZIP E RELATORIO OUTLET: NAO selecionados.")
     return mapeamento
+
+
+def ler_datas_retidos_confirmadas(manifesto, arquivos):
+    """Exige data real e evidencia JMS POR ARQUIVO, nunca a data do download.
+
+    Aceita o CSV gerado por auditar_homologacao_jms.py apos preencher os
+    campos data_real_confirmada_no_jms e evidencia_jms. Nao infere dias.
+    """
+    manifesto = Path(manifesto)
+    if not manifesto.is_file():
+        raise ValueError(f"Manifesto de datas Retidos nao encontrado: {manifesto}")
+    with manifesto.open("r", encoding="utf-8-sig", newline="") as arq:
+        leitor = csv.DictReader(arq, delimiter=";")
+        obrigatorias = {
+            "arquivo_xlsx", "data_real_confirmada_no_jms", "evidencia_jms",
+        }
+        if not obrigatorias.issubset(set(leitor.fieldnames or [])):
+            raise ValueError(
+                f"Manifesto Retidos sem colunas: "
+                f"{sorted(obrigatorias - set(leitor.fieldnames or []))}"
+            )
+        datas = {}
+        for item in leitor:
+            nome = str(item.get("arquivo_xlsx") or "").strip()
+            data_txt = str(item.get("data_real_confirmada_no_jms") or "").strip()
+            prova = str(item.get("evidencia_jms") or "").strip()
+            if not nome:
+                continue
+            if nome in datas:
+                raise ValueError(f"Manifesto Retidos com arquivo repetido: {nome}")
+            if not data_txt and not prova:
+                # Permitido em linhas fora da carga selecionada.
+                continue
+            if not data_txt or not prova:
+                raise ValueError(
+                    f"Retidos {nome}: data e evidencia JMS sao obrigatorias juntas."
+                )
+            try:
+                dia = date.fromisoformat(data_txt)
+            except ValueError as exc:
+                raise ValueError(
+                    f"Retidos {nome}: data invalida {data_txt!r}."
+                ) from exc
+            datas[nome] = dia
+    selecionados = [p.name for p in arquivos]
+    faltantes = [nome for nome in selecionados if nome not in datas]
+    if faltantes:
+        raise ValueError(
+            "Datas Retidos nao confirmadas no JMS: "
+            + ", ".join(faltantes[:5]) + ("..." if len(faltantes) > 5 else "")
+        )
+    return {nome: datas[nome] for nome in selecionados}
 
 
 def normalizar_numero(valor):
@@ -343,6 +396,22 @@ def importar_arquivo(conn, ind, arquivo, entrada, inicio, dia_retidos, audit, di
     nome = arquivo.name
     st = arquivo.stat()
     anterior = consultar_carga(conn, ind, nome)
+    if anterior and ind == "retidos":
+        # Mesmo um arquivo ja carregado deve refletir a data CONFIRMADA:
+        # a primeira carga de 23/11-02/12 usou datas inferidas.
+        with conn.cursor() as cur:
+            cur.execute(
+                "SELECT MIN(data), MAX(data) "
+                "FROM jt_reconstrucao.retidos WHERE arquivo_origem = %s",
+                (nome,),
+            )
+            minimo, maximo = cur.fetchone()
+            if minimo != dia_retidos or maximo != dia_retidos:
+                raise RuntimeError(
+                    f"Retidos {nome}: data antiga no banco {minimo}..{maximo}, "
+                    f"mas JMS confirmou {dia_retidos}. Reconciliar a carga "
+                    "em transacao controlada; NAO sobrescrever silenciosamente."
+                )
     if anterior:
         if (int(anterior[0]), int(anterior[1])) == (st.st_size, st.st_mtime_ns):
             print(f"JA IMPORTADO - IGNORANDO: {ind}/{nome}")
@@ -470,7 +539,10 @@ def main():
     ap.add_argument("--aplicar", action="store_true",
                     help="Cria colunas e importa dados APENAS no schema jt_reconstrucao.")
     ap.add_argument("--confirmar-ordem-retidos", action="store_true",
-                    help="Confirma mapeamento sequencial de Retidos por nome do XLSX.")
+                    help="LEGADO: nao autoriza mais inferir datas. Use --manifesto-datas-retidos.")
+    ap.add_argument("--manifesto-datas-retidos",
+                    help="CSV auditado com data_real_confirmada_no_jms e evidencia_jms "
+                         "para cada XLSX Retidos; requerido para --aplicar.")
     ap.add_argument("--novos", action="store_true",
                     help="Permite mais/menos de 10 fontes por indicador.")
     args = ap.parse_args()
@@ -491,13 +563,21 @@ def main():
         print("Nenhuma conexao ao PostgreSQL. Use --aplicar para importar.")
         return
 
-    if selecionados["retidos"] and not args.confirmar_ordem_retidos:
-        raise RuntimeError(
-            "Datas operacionais de Retidos NAO estao no nome do XLSX. "
-            "Confira a lista e execute --confirmar-ordem-retidos apenas "
-            "se a sequencia corresponder realmente a cada dia."
+    if selecionados["retidos"]:
+        if not args.manifesto_datas_retidos:
+            raise RuntimeError(
+                "Retidos: --confirmar-ordem-retidos NAO comprova as datas JMS. "
+                "Para --aplicar, informe --manifesto-datas-retidos com "
+                "data_real_confirmada_no_jms + evidencia_jms por arquivo. "
+                "Nenhuma carga executada."
+            )
+        conferidas = ler_datas_retidos_confirmadas(
+            args.manifesto_datas_retidos, selecionados["retidos"]
         )
-
+        datas.update({
+            ("retidos", nome): dia for nome, dia in conferidas.items()
+        })
+        print("RETIDOS: cada data veio do manifesto JMS, nao da ordem dos XLSX.")
     with conectar() as conn:
         garantir_schema(conn)
         for ind in ("sem_mov", "retidos"):
