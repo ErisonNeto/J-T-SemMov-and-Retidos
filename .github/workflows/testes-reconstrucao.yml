@@ -26,6 +26,10 @@ jobs:
         run: |
           python -m compileall -q importar_reconstrucao.py verificar_integridade_remessas.py
           python -m unittest discover -s tests -p 'test_importar_reconstrucao.py' -v
+      - name: Criterios operacionais Sem Mov/Retidos sem Outlet
+        run: |
+          python -m compileall -q auditar_criterios_operacionais.py
+          python -m unittest discover -s tests -p 'test_auditar_criterios_operacionais.py' -v
       - name: Retidos X tempo retencao x N atraso entrega
         run: python -m unittest discover -s tests -p 'test_verificar_integridade_remessas.py' -v
       - name: Sintaxe JavaScript do dashboard
