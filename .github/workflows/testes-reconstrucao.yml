@@ -30,6 +30,10 @@ jobs:
         run: |
           python -m compileall -q auditar_criterios_operacionais.py
           python -m unittest discover -s tests -p 'test_auditar_criterios_operacionais.py' -v
+      - name: Auditoria Retidos X vs N somente Orlean e Aging O Sem Mov
+        run: |
+          python -m compileall -q auditar_recorte_orlean_retidos.py
+          python -m unittest discover -s tests -p 'test_auditar_recorte_orlean_retidos.py' -v
       - name: Retidos X tempo retencao x N atraso entrega
         run: python -m unittest discover -s tests -p 'test_verificar_integridade_remessas.py' -v
       - name: Sintaxe JavaScript do dashboard
