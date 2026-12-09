@@ -56,7 +56,9 @@ class TestReconstructionSource(unittest.TestCase):
         st = self.arquivos.status_fonte()
         self.assertEqual(st["modo_fonte"], "reconstrucao")
         self.assertEqual(st["homologacao"], "pendente")
-        self.assertIn("datas", st["aviso_homologacao"])
+        self.assertIn("datas", st["aviso_homologacao"].lower())
+        self.assertIn("entrega prevista N", st["aviso_homologacao"])
+        self.assertIn("RETENCAO", st["aviso_homologacao"])
         self.assertIn("Outlet", st["aviso_homologacao"])
 
     def test_fonte_antiga_alerta_carga_desatualizada(self):
