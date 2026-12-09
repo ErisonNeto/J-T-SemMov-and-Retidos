@@ -51,6 +51,47 @@ COLUNAS = {
         "linha_origem", "dados_originais",
     ),
 }
+# Campos relevantes para uma contagem de PACOTES correta. Nao permitir que
+# a ordem do Excel escolha silenciosamente entre dois snapshots divergentes
+# da MESMA remessa no MESMO dia. Colunas informativas JSONB ficam preservadas.
+CAMPOS_CONSISTENCIA = {
+    "sem_mov": (
+        "base_codigo", "base_nome", "unidade_responsavel",
+        "ultima_operacao", "ultima_movimentacao", "aging_dias",
+    ),
+    "retidos": (
+        "base_codigo", "base_nome", "prevista_entrega", "atraso_dias",
+        "motivo_nivel_1", "motivo_nivel_2",
+    ),
+}
+
+
+def consultas_conflito(ind):
+    """SQL parametrico para detectar divergencias sem escolher um registro arbitrario."""
+    if ind not in CAMPOS_CONSISTENCIA:
+        raise ValueError(f"Indicador invalido: {ind}")
+    campos = CAMPOS_CONSISTENCIA[ind]
+    assinatura = ", ".join(campos)
+    assinatura_stg = ", ".join(f"s.{c}" for c in campos)
+    assinatura_atual = ", ".join(f"atual.{c}" for c in campos)
+    tabela = f"jt_reconstrucao.{ind}"
+    dentro = (
+        "SELECT data, remessa, COUNT(*)::bigint "
+        "FROM stg_jtr "
+        "GROUP BY data, remessa "
+        f"HAVING COUNT(DISTINCT ROW({assinatura})) > 1 "
+        "LIMIT 1"
+    )
+    anterior = (
+        "SELECT s.data, s.remessa "
+        f"FROM stg_jtr AS s JOIN {tabela} AS atual "
+        "ON atual.data = s.data AND atual.remessa = s.remessa "
+        f"WHERE ROW({assinatura_stg}) IS DISTINCT FROM "
+        f"ROW({assinatura_atual}) LIMIT 1"
+    )
+    return dentro, anterior
+
+
 REGEX_CODIGO = re.compile(r"(?<!\d)\d{5,8}(?!\d)")
 REGEX_DIAS = re.compile(r"(?<!\d)(\d+)(?:[.,]0+)?\s*(?:dias?|days?|天)?", re.I)
 
@@ -357,6 +398,26 @@ def importar_arquivo(conn, ind, arquivo, entrada, inicio, dia_retidos, audit, di
                 raise ValueError(
                     f"{nome}: {sem_aging:,} linhas sem aging ({sem_aging/lidos:.2%}). "
                     "Mais de 1%: revisar N/M antes da carga."
+                )
+            # A regra do painel e uma remessa POR DIA. Duplicatas
+            # identicas sao aceitaveis, mas informacoes conflitantes
+            # nao podem ser escolhidas com ORDER BY linha_origem.
+            sql_dentro, sql_existente = consultas_conflito(ind)
+            cur.execute(sql_dentro)
+            conflito = cur.fetchone()
+            if conflito is not None:
+                raise ValueError(
+                    f"{ind}/{nome}: remessa repetida com DADOS DIFERENTES "
+                    f"no mesmo dia: {conflito}. Nenhuma linha importada."
+                )
+            # Nao ocultar revisao de uma remessa existente por ON CONFLICT
+            # DO NOTHING: se for diferente, o operador precisa auditar.
+            cur.execute(sql_existente)
+            conflito = cur.fetchone()
+            if conflito is not None:
+                raise ValueError(
+                    f"{ind}/{nome}: snapshot ja carregado diverge da nova "
+                    f"fonte em {conflito}. Reimportacao automatica bloqueada."
                 )
             cur.execute(
                 f"INSERT INTO {tabela} ({colunas}) "
