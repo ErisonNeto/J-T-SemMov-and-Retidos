@@ -660,10 +660,12 @@ def status_fonte() -> dict:
     if _DATA_SOURCE == "reconstrucao":
         resultado["homologacao"] = "pendente"
         resultado["aviso_homologacao"] = (
-            "FONTE RECONSTRUIDA EM HOMOLOGACAO: datas dos 10 XLSX de "
-            "Retidos ainda inferidas; cobertura Outlet por base/dia "
-            "incompleta; metas e percentuais nao oficiais. "
-            "Nao usar para reporte ate conciliacao com o JMS."
+            "FONTE RECONSTRUIDA EM HOMOLOGACAO: Sem Mov calcula Aging por "
+            "data do relatorio A menos ultima movimentacao M (conferir faixas O "
+            "e exclusoes no JMS). Retidos calcula ATRASO desde entrega prevista "
+            "N, e nao tempo real de RETENCAO da coluna X. Datas dos 10 XLSX "
+            "Retidos ainda inferidas. Metas e taxas nao oficiais; cobertura "
+            "Outlet pendente. Nao usar como KPI oficial ate homologar."
         )
         # Consulta a ultima data do cache JA carregado, sem consulta extra.
         # Cache nao inicializado = frescor desconhecido (nunca inventar data).
