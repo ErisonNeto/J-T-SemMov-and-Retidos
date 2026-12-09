@@ -54,9 +54,19 @@ Sem Mov usa a coluna A de CADA LINHA; pode haver datas diferentes na mesma aba.
 
     .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_importar_reconstrucao.py" -v
 
-## Passo 4 - importacao (APOS conferir as datas Retidos)
+## Passo 4 - importacao (SOMENTE com datas Retidos confirmadas no JMS)
 
-    .\.venv\Scripts\python.exe .\importar_reconstrucao.py --entrada ".\dados" --inicio-retidos 2026-11-23 --aplicar --confirmar-ordem-retidos
+O arquivo `dados/auditoria_do_zero/homologacao_datas_retidos.csv` precisa ter
+`data_real_confirmada_no_jms` e `evidencia_jms` preenchidas em cada um dos
+10 arquivos, com evidencias da selecao/data do relatorio no JMS.
+Data de exportacao 03/12 NAO prova a data do snapshot.
+
+    .\.venv\Scripts\python.exe .\importar_reconstrucao.py --entrada ".\dados" --inicio-retidos 2026-11-23 --aplicar --manifesto-datas-retidos ".\dados\auditoria_do_zero\homologacao_datas_retidos.csv"
+
+A opcao antiga `--confirmar-ordem-retidos` NAO autoriza uma carga nova.
+Quando uma data confirmada divergir do historico ja salvo, o importador
+interrompe a operacao: e necessaria recarga controlada e validação, nunca
+sobrescrita silenciosa. Os 10 arquivos antigos ainda NAO foram homologados.
 
 Pede senha PostgreSQL local (nao compartilhe). Uma transacao por arquivo.
 Em falha, faz rollback do XLSX atual, mantendo os anteriores.
@@ -107,3 +117,27 @@ em dados_originais JSONB, para auditoria posterior.
 
     SELECT indicador, COUNT(*), SUM(linhas_lidas), SUM(linhas_importadas)
     FROM jt_reconstrucao.cargas GROUP BY indicador;
+
+
+## Revisao de integridade das REMESSAS (sem Outlet)
+
+A branch de homologacao inclui `verificar_integridade_remessas.py`, que faz
+SOMENTE SELECT e imprime diretamente no terminal:
+
+- Sem Mov: soma de remessas-dia, remessas unicas por periodo, Aging A-M,
+  ausencia de M e registros cuja ultima operacao contem expedicao.
+- Retidos: remessas-dia, remessas unicas, atraso baseado em N, integridade
+  do calculo e datas ainda inferidas dos 10 XLSX.
+- As duas fontes: contagem de pacotes distinta de soma do campo Pedidos
+  JMS (Sem Mov C, Retidos B); duplicidade de remessa/data; cortes 4+ e 11+.
+
+    .\.venv\Scripts\python.exe .\verificar_integridade_remessas.py
+
+Importacoes futuras rejeitam remessas repetidas no mesmo dia com
+informacoes operacionais divergentes, mesmo quando antes o Excel permitiria
+escolher a ultima linha. Nao altera cargas que ja estao no banco.
+
+Nota: A conciliacao com o "Historico > Resumo da qualidade" do JMS e a
+definicao do corte Retidos (3+ mencionado pelo Rafael vs. 4+ no painel)
+ainda precisam de evidencia operacional. Nao atribuir status OFICIAL ao
+indicador antes dessas comparacoes.
