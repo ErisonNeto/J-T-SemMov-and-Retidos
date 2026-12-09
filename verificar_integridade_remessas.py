@@ -30,7 +30,7 @@ def interpretar_retencao_x(valor):
     if not texto:
         return None
     achou = re.fullmatch(
-        r"(\\d+)\\s*(?:天滞留|天|dias?|days?|d)?",
+        r"(\d+)\s*(?:天滞留|天|dias?|days?|d)?",
         texto, flags=re.IGNORECASE,
     )
     return int(achou.group(1)) if achou else None
