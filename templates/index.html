@@ -158,7 +158,7 @@
         <div class="comparison">
           <div><label id="lblPrev3">Semana anterior</label><strong id="prev3">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="prevUnique3">—</b></div></div>
           <div><label id="lblCur3">Semana selecionada</label><strong id="cur3">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="curUnique3">—</b></div></div>
-          <div><label id="lblVar3">Variação semanal</label><strong id="var3">—</strong></div>
+          <div><label id="lblVar3">Variação de remessas únicas</label><strong id="varUnique3">—</strong><small class="comparison-type">Variação do acumulado</small><div id="var3" class="comparison-unique">—</div></div>
         </div>
       </article>
       <article class="kpi-card">
@@ -166,7 +166,7 @@
         <div class="comparison">
           <div><label id="lblPrev10">Semana anterior</label><strong id="prev10">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="prevUnique10">—</b></div></div>
           <div><label id="lblCur10">Semana selecionada</label><strong id="cur10">—</strong><small class="comparison-type">Pedidos acumulados</small><div class="comparison-unique">Pacotes únicos <b id="curUnique10">—</b></div></div>
-          <div><label id="lblVar10">Variação semanal</label><strong id="var10">—</strong></div>
+          <div><label id="lblVar10">Variação de remessas únicas</label><strong id="varUnique10">—</strong><small class="comparison-type">Variação do acumulado</small><div id="var10" class="comparison-unique">—</div></div>
         </div>
       </article>
     </section>
@@ -218,7 +218,7 @@
     </section>
 
     <p class="metric-note">Pacotes com arbitragem finalizada (Avaria, Extravio ou PNR) são desconsiderados a partir da data do fechamento, conforme os registros publicados no PostgreSQL. O histórico bruto permanece disponível para auditoria.</p>
-    <p class="metric-note">Comparação semanal: soma dos volumes registrados em cada dia. Uma mesma remessa pode constar em mais de um dia se continuar pendente. A variação é omitida quando falta carga em qualquer dos períodos.</p>
+    <p class="metric-note">Remessas únicas: número de identificadores de remessa distintos no período selecionado, contados uma única vez mesmo que reapareçam em vários dias. A variação principal compara os únicos de dois períodos de mesma duração (por exemplo, 300 → 400 = +33,33%). O acumulado soma os pedidos registrados em cada dia e tem sua própria variação. Não exibimos variação de únicos se houver dias sem carga nos períodos.</p>
     <footer class="dashboard-footer"><span>J&amp;T Express • Qualidade Regional</span><span>R/M Orlean • Sem Mov: 4+ dias • Retidos: 4+ dias • corte adicional: 11+ dias</span></footer>
   </main>
 
