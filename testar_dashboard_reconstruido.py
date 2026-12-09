@@ -106,6 +106,17 @@ def run():
         )
         check(not comparacao["aviso"],
               f"{ind}: comparacao semanal divergente: {comparacao['aviso']}")
+        if all(comparacao["periodos"].get(k) for k in
+               ("anterior_completo", "atual_completo")):
+            for chave in ("acima_3", "acima_10"):
+                esperado = app.variacao(
+                    comparacao["atual"][chave],
+                    comparacao["anterior"][chave],
+                )
+                check(comparacao["variacao"][chave] == esperado,
+                      f"{ind}: variacao de UNICOS difere dos remessas distintas")
+            print(f"VARIACAO DE UNICOS {ind}: valores conferidos separadamente "
+                  "do acumulado.")
         print(f"COMPARACAO SEMANAL {ind}: OK")
 
         foto = app.snapshot(indicador=ind, data="2026-11-27",
