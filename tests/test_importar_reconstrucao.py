@@ -33,6 +33,21 @@ def xlsx_minimo(path, linhas):
 
 
 class TestReconstrucao(unittest.TestCase):
+    def test_conflitos_duplicidade_falham_fechado(self):
+        for indicador in ("sem_mov", "retidos"):
+            with self.subTest(indicador=indicador):
+                mesma_fonte, ja_importada = i.consultas_conflito(indicador)
+                self.assertIn("GROUP BY data, remessa", mesma_fonte)
+                self.assertIn("COUNT(DISTINCT ROW(", mesma_fonte)
+                self.assertIn(" > 1", mesma_fonte)
+                self.assertIn("IS DISTINCT FROM", ja_importada)
+                self.assertIn(f"jt_reconstrucao.{indicador}", ja_importada)
+                self.assertIn("atual.data = s.data", ja_importada)
+        self.assertIn("ultima_movimentacao", i.consultas_conflito("sem_mov")[0])
+        self.assertIn("prevista_entrega", i.consultas_conflito("retidos")[0])
+        with self.assertRaises(ValueError):
+            i.consultas_conflito("fonte_invalida")
+
     def test_sem_mov_usa_A_B_K_M_e_nunca_N_como_aging(self):
         row = {
             "A": "2026-11-23", "B": "888002834952817",
