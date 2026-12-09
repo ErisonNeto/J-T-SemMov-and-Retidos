@@ -346,13 +346,13 @@ def iter_xlsx(path: Path, colunas: set[str]) -> Iterator[dict]:
 
 
 # SEM MOV JMS 2026 (layout acordado pela operacao).
-# Colunas C, I, J e O nao participam de NENHUMA decisao do indicador.
+# Colunas C, I, J e N nao participam de NENHUMA decisao do indicador.
 SEM_MOV_COLUNAS = {
     "data_operacional": "A",
     "remessa": "B",
     "motivo_1": "K",
     "ultima_movimentacao": "M",
-    "aging_label": "N",
+    "aging_label": "O",
     "unidade_responsavel": "U",
 }
 
@@ -377,9 +377,9 @@ def _ler_amostra_sem_mov(z, aba, strings, max_linhas=100):
                 codigo_remessa = texto(dados.get("B"))
                 unidade = texto(dados.get("U"))
                 data_ok = _excel_ou_texto_para_datetime(dados.get("A")) is not None
-                n_ok = aging_sem_mov(dados.get("N")) is not None
+                o_ok = aging_sem_mov(dados.get("O")) is not None
                 m_ok = _excel_ou_texto_para_datetime(dados.get("M")) is not None
-                if len(codigo_remessa) >= 8 and unidade and data_ok and (n_ok or m_ok):
+                if len(codigo_remessa) >= 8 and unidade and data_ok and (o_ok or m_ok):
                     completas += 1
             row.clear()
             while row.getprevious() is not None:
@@ -393,8 +393,8 @@ def _checar_cabecalhos_sem_mov(cab, arquivo, aba):
     a = cab.get("A", "")
     b = cab.get("B", "")
     u = cab.get("U", "")
-    n = cab.get("N", "")
-    # N e coluna criada pelo usuario: pode ter cabecalho livre.
+    o = cab.get("O", "")
+    # O e a coluna Aging nos exports atuais; pode ter cabecalho livre.
     if (
         "data" not in a or "remessa" not in b
         or not ("respons" in u and ("unid" in u or "base" in u))
@@ -405,14 +405,14 @@ def _checar_cabecalhos_sem_mov(cab, arquivo, aba):
             f"encontrado A={a!r}, B={b!r}, U={u!r}. "
             "NUNCA usar I/J ou C como alternativa."
         )
-    if n and not any(x in n for x in ("dia", "aging", "sem mov", "parad", "tempo")):
-        # Aceita um titulo arbitrario da coluna N calculada; quem valida
+    if o and not any(x in o for x in ("dia", "aging", "sem mov", "parad", "tempo")):
+        # Aceita um titulo arbitrario da coluna O; quem valida
         # o conteudo real e a leitura amostral e o parse do aging.
-        print(f"  INFO {arquivo}: coluna N personalizada: {n!r}", flush=True)
+        print(f"  INFO {arquivo}: coluna O personalizada: {o!r}", flush=True)
 
 
 def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
-    """Escolhe aba de detalhe com A/B/K/M/N/U; nunca usa C/I/J/O."""
+    """Escolhe aba de detalhe com A/B/K/M/O/U; nunca usa C/I/J/N."""
     candidatos = []
     erros = []
     with zipfile.ZipFile(path) as z:
@@ -428,8 +428,8 @@ def localizar_layout_sem_mov(path: Path) -> tuple[str, int, dict[str, str]]:
                 candidatos.append((completas, z.getinfo(aba).file_size, aba))
     if not candidatos:
         raise ValueError(
-            f"{path.name}: nao encontrei aba com layout A/B/K/M/N/U. "
-            "Verifique se N e U existem e se a coluna U se chama Unidade Responsavel. "
+            f"{path.name}: nao encontrei aba com layout A/B/K/M/O/U. "
+            "Verifique se O e U existem e se a coluna U se chama Unidade Responsavel. "
             + " | ".join(erros[:3])
         )
     _, _, aba = max(candidatos)
@@ -1068,7 +1068,7 @@ def detectar_indicador(path: Path) -> str:
     if _eh_subpath(path, SEM_DIR) or any("sem_mov" in p or "sem mov" in p for p in pais_proximos):
         return "sem_mov"
 
-    # So identifica Sem Mov desconhecido se o layout NOVO A/B/K/M/N/U
+    # So identifica Sem Mov desconhecido se o layout NOVO A/B/K/M/O/U
     # estiver presente; jamais usa Aging antigo da coluna O.
     try:
         localizar_layout_sem_mov(path)
@@ -1079,13 +1079,13 @@ def detectar_indicador(path: Path) -> str:
 
 
 def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iterator[dict]:
-    """A/B/K/M/N/U: remessa B vale uma unidade, base/gestor somente pela U.
+    """A/B/K/M/O/U: remessa B vale uma unidade, base/gestor somente pela U.
 
     - A: data operacional do snapshot
     - B: remessa, nunca quantidade da coluna C
     - K: tipo da ultima operacao
     - M: data da ultima movimentacao, usada para conferir N
-    - N: dias sem movimento, fonte prioritaria do aging
+    - O: Aging em dias sem movimento, fonte prioritaria
     - U: unidade responsavel, PROCV na Gestao Orlean
     """
     unidades_cache = {}
@@ -1108,7 +1108,7 @@ def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iter
                 f"{path.name}: remessa {remessa} com movimentacao da coluna M "
                 f"posterior a data do relatorio ({dt_mov} > {data_ref})."
             )
-        # O usuario calcula N. Se a formula nao tiver cache salvo no XLSX,
+        # O Aging está na coluna O nos exports atuais. Se a fórmula não tiver valor em cache no XLSX,
         # permite derivar A-M explicitamente; nao usa o aging antigo da O.
         n_original = texto(r.get("aging_label"))
         if n_original:
@@ -1121,12 +1121,12 @@ def sem_mov_records(path: Path, gestao: Dict[str, dict], data_ref: date) -> Iter
             aging = (data_ref - dt_mov).days
         else:
             raise ValueError(
-                f"{path.name}: remessa {remessa} sem dias na coluna N "
+                f"{path.name}: remessa {remessa} sem dias na coluna O "
                 "e sem data valida em M. Cole N como valores antes de importar."
             )
         if not 0 <= aging <= 3650:
             raise ValueError(
-                f"{path.name}: Aging N fora do intervalo para {remessa}: {aging}."
+                f"{path.name}: Aging O fora do intervalo para {remessa}: {aging}."
             )
         unidade = texto(r.get("unidade_responsavel"))
         if not unidade:
@@ -1332,12 +1332,12 @@ def verificar_layout_sem_mov_atual(path: Path) -> tuple[bool, str]:
         and mapa.get("remessa") == "B"
         and mapa.get("motivo_1") == "K"
         and mapa.get("ultima_movimentacao") == "M"
-        and mapa.get("aging_label") == "N"
+        and mapa.get("aging_label") == "O"
         and mapa.get("unidade_responsavel") == "U"
     )
     return esperado, (
         f"aba={sheet} | A=Data | B=Numero Remessa | K=Ultima Operacao "
-        "| M=Data Ultima Movimentacao | N=Dias Sem Mov "
+        "| M=Data Ultima Movimentacao | O=Aging "
         "| U=Unidade Responsavel (Gestao Orlean)"
     )
 
