@@ -71,3 +71,13 @@ Somente depois dos gates atendidos: fazer merge PR em main e colocar
 rollback imediato para \`JT_DATA_SOURCE=legado\`.
 
 **Nao fazer deploy manual de um commit de auditoria esperando que ele mude os dados.**
+
+## Ativacao provisoria sem Outlet (09/12/2026)
+
+O painel pode ser ativado com a fonte reconstruida antes do novo envio do Outlet para liberar consulta de acumulado, Aging, remessas unicas, variacao, rankings, filtros e snapshots disponiveis.
+
+- As taxas que dependem de Outlet ficam indisponiveis quando houver base-dia sem denominador correspondente; o painel informa as lacunas. Nao estimar nem substituir denominador ausente por zero.
+- As datas de Retidos continuam inferidas pela ordem de exportacao e pendentes de confirmacao no JMS. A tela deve identifica-las como homologacao.
+- A cobertura disponivel nesta carga termina em 02/12/2026. Nao tratar como dados atuais ou como KPI oficial.
+
+A ativacao provisoria nao dispensa a homologacao das datas de Retidos, a revisao das bases pendentes e a carga do Outlet para publicar percentuais oficiais.
