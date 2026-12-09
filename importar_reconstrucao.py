@@ -75,15 +75,25 @@ def consultas_conflito(ind):
     if ind not in CAMPOS_CONSISTENCIA:
         raise ValueError(f"Indicador invalido: {ind}")
     campos = CAMPOS_CONSISTENCIA[ind]
-    assinatura = ", ".join(campos)
-    assinatura_stg = ", ".join(f"s.{c}" for c in campos)
-    assinatura_atual = ", ".join(f"atual.{c}" for c in campos)
+    # O numero de PEDIDOS vem de colunas distintas da planilha: C no
+    # Sem Mov, B nos Retidos. Omissao desse campo deixaria o importador
+    # escolher um peso arbitrario para a mesma remessa no mesmo dia.
+    coluna_pedidos = "C" if ind == "sem_mov" else "B"
+    def assinatura(prefixo=""):
+        valores = [f"{prefixo}{c}" for c in campos]
+        valores.append(
+            f"COALESCE(({prefixo}dados_originais->>'{coluna_pedidos}'), '')"
+        )
+        return ", ".join(valores)
+    assinatura_origem = assinatura()
+    assinatura_stg = assinatura("s.")
+    assinatura_atual = assinatura("atual.")
     tabela = f"jt_reconstrucao.{ind}"
     dentro = (
         "SELECT data, remessa, COUNT(*)::bigint "
         "FROM stg_jtr "
         "GROUP BY data, remessa "
-        f"HAVING COUNT(DISTINCT ROW({assinatura})) > 1 "
+        f"HAVING COUNT(DISTINCT ROW({assinatura_origem})) > 1 "
         "LIMIT 1"
     )
     anterior = (
