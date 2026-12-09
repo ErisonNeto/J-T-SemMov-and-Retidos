@@ -196,8 +196,9 @@ function renderKpis(d){
  $('#refDate').textContent=fmtRange(p.inicio,p.fim);
  if(d.fonte?.modo_fonte==='reconstrucao'){
   $('#indicatorDesc').textContent=state.indicador==='retidos'
-   ?'Retidos em homologação: a contagem atual é de atraso após entrega prevista (coluna N), NÃO de dias corridos de retenção X.'
-   :'Sem Mov em homologação: Aging calculado por data do relatório (A) menos última movimentação (M). Confrontar com faixas O do JMS.';
+   ?'Retidos em homologação: base disponível de 23/11 a 02/12/2026; datas dos snapshots ainda inferidas, pendentes de confirmação no JMS. A contagem usa atraso após entrega prevista (coluna N), não dias de retenção física (X).'
+   :'Sem Mov em homologação: base disponível de 23/11 a 02/12/2026; Aging calculado por data do relatório (A) menos última movimentação (M).';
+  $('#indicatorDesc').textContent+=' As taxas ficam indisponíveis onde falta Outlet; este período ainda não é KPI oficial.';
  }
  $('#basesVarHead').textContent=semanal?'Variação semanal':'Variação do período';
  ['3','10'].forEach(c=>{
