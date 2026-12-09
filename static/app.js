@@ -196,7 +196,7 @@ function renderKpis(d){
   $('#prev'+c).textContent=fmt(m.anterior);
   $('#cur'+c).textContent=fmt(m.atual);
   $('#var'+c).textContent=v.text;
-  $('#var'+c).className=v.cls;
+  $('#var'+c).className='comparison-unique '+v.cls;
   $('#lblPrev'+c).textContent=anteriorLabel+' • '+fmtRange(p.anterior_inicio,p.anterior_fim);
   $('#lblCur'+c).textContent=atualLabel+' • '+fmtRange(p.inicio,p.fim);
   $('#lblVar'+c).textContent='Variação de remessas únicas';
