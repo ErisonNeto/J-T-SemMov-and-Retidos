@@ -172,11 +172,16 @@ async function loadComparacaoUnicos(request){
     $('#'+prefixo+'Unique'+corte).textContent=fmt(valores['acima_'+corte]);
    }
   }
+  for(const corte of ['3','10']){
+   const mudanca=varHtml(resultado.variacao?.['acima_'+corte]);
+   const el=$('#varUnique'+corte);el.textContent=mudanca.text;el.className=mudanca.cls;
+  }
   $('#comparisonUniqueAviso').textContent=resultado.aviso
    ?'Pacotes únicos: '+resultado.aviso
-   :'Pacotes únicos: cada remessa é contada uma vez por semana, após excluir arbitragens encerradas.';
+   :'Cada remessa entra só uma vez em cada período. Variação de únicos e acumulado são indicadores separados.';
  }catch(e){
   if(request!==state.request)return;
+  for(const corte of ['3','10'])$('#varUnique'+corte).textContent='—';
   $('#comparisonUniqueAviso').textContent='Pacotes únicos indisponíveis: confira o PostgreSQL e a JT API.';
  }
 }
@@ -194,7 +199,7 @@ function renderKpis(d){
   $('#var'+c).className=v.cls;
   $('#lblPrev'+c).textContent=anteriorLabel+' • '+fmtRange(p.anterior_inicio,p.anterior_fim);
   $('#lblCur'+c).textContent=atualLabel+' • '+fmtRange(p.inicio,p.fim);
-  $('#lblVar'+c).textContent=semanal?'Variação semanal':'Variação do período';
+  $('#lblVar'+c).textContent='Variação de remessas únicas';
   meta($('#meta'+c),m.meta,m.atual);
  });
  const faltaAtual=p.faltantes_atual||[],faltaAnterior=p.faltantes_anterior||[];
@@ -234,6 +239,7 @@ function limparResultadosAoFiltrar(){
   for(const k of ['prev','cur','var'])$('#'+k+c).textContent='—';
   $('#prevUnique'+c).textContent='—';
   $('#curUnique'+c).textContent='—';
+  const uniqueVar=$('#varUnique'+c);uniqueVar.textContent='—';uniqueVar.className='neutral';
  });
  $('#comparisonUniqueAviso').textContent='Pacotes únicos: cada remessa é contada uma vez por semana.';
 }
@@ -268,7 +274,7 @@ json('/api/snapshot?'+sp).then(snapshot=>{if(request===state.request)renderSnaps
 async function switchTab(ind){++state.request;++state.agingRequest;state.indicador=ind;$$('.tab').forEach(x=>{x.classList.toggle('active',x.dataset.indicador===ind);x.setAttribute('aria-pressed',x.dataset.indicador===ind)});const name=ind==='sem_mov'?'Sem Movimentação':'Retidos';$('#indicatorTitle').textContent=name;$('#evolutionTitle').textContent='Evolução diária • '+name;const limiar='4+ dias';
  document.querySelectorAll('.indicador-limiar').forEach(el=>el.textContent=el.tagName==='SPAN' && el.closest('.kpi-head')?'(4 dias ou mais)':limiar);
  $('#indicatorDesc').textContent='Pedidos com aging de '+'4 dias ou mais'+' e corte adicional de 11+ dias • R/M Orlean';
- $('#downloadBtn').textContent='Baixar base '+limiar;['3','10'].forEach(c=>{['prev','cur','var'].forEach(k=>$('#'+k+c).textContent='—');$('#meta'+c).textContent='Meta —'});['evolutionChart','agingBars','basesBody','scBody'].forEach(id=>$('#'+id).replaceChildren());['#fUf','#fSc','#fBase'].forEach(s=>$(s).value='');document.body.setAttribute('aria-busy','true');try{await loadFilters(ind);if(state.indicador===ind)await loadDashboard()}catch(e){if(state.indicador===ind){document.body.setAttribute('aria-busy','false');toast('Erro ao carregar filtros. Tente novamente.')}}}
+ $('#downloadBtn').textContent='Baixar base '+limiar;['3','10'].forEach(c=>{['prev','cur','var'].forEach(k=>$('#'+k+c).textContent='—');$('#meta'+c).textContent='Meta —';$('#varUnique'+c).textContent='—'});['evolutionChart','agingBars','basesBody','scBody'].forEach(id=>$('#'+id).replaceChildren());['#fUf','#fSc','#fBase'].forEach(s=>$(s).value='');document.body.setAttribute('aria-busy','true');try{await loadFilters(ind);if(state.indicador===ind)await loadDashboard()}catch(e){if(state.indicador===ind){document.body.setAttribute('aria-busy','false');toast('Erro ao carregar filtros. Tente novamente.')}}}
 $$('.tab').forEach(t=>t.onclick=()=>switchTab(t.dataset.indicador));
 ['#fDataInicial','#fDataFinal','#fUf','#fSc','#fBase'].forEach(s=>$(s).onchange=()=>loadDashboard());
 $('#btnClear').onclick=()=>{['#fUf','#fSc','#fBase'].forEach(s=>$(s).value='');$('#fAging').value='acima_3';loadDashboard()};
