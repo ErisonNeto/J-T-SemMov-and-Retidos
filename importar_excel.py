@@ -19,6 +19,7 @@ import pandas as pd
 import requests
 from dotenv import load_dotenv
 from lxml import etree
+from openpyxl import load_workbook
 from openpyxl.utils.datetime import from_excel
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -220,7 +221,40 @@ def carregar_gestao(path: Path) -> Dict[str, dict]:
     if not path.exists():
         raise FileNotFoundError(f"Gestão de colaboradores não encontrada: {path}")
 
-    df = pd.read_excel(path, dtype=str)
+    # Algumas exportações JMS declaram dimensão XLSX como A1, e o pandas não lê
+    # as colunas seguintes. Releia a aba após resetar a dimensão.
+    try:
+        df = pd.read_excel(path, dtype=str)
+    except Exception:
+        df = pd.DataFrame()
+    if "Estação No." not in df.columns:
+        wb = load_workbook(path, read_only=True, data_only=True)
+        try:
+            nome_aba = "Responsáveis atuais" if "Responsáveis atuais" in wb.sheetnames else wb.sheetnames[0]
+            ws = wb[nome_aba]
+            ws.reset_dimensions()
+            linhas = ws.iter_rows(values_only=True)
+            cabecalhos = next(linhas, None)
+            if cabecalhos:
+                nomes = [texto(v) for v in cabecalhos]
+                registros = [
+                    {nomes[i]: texto(v) if v is not None else "" for i, v in enumerate(row) if i < len(nomes) and nomes[i]}
+                    for row in linhas
+                ]
+                df = pd.DataFrame(registros)
+        finally:
+            wb.close()
+
+    # Formato atual do JMS: RM e Coordenador/Supervisor.
+    if "Responsável da Região" not in df.columns and "RM" in df.columns:
+        df["Responsável da Região"] = df["RM"]
+    if "Coordenador/Supervisor" in df.columns:
+        combinado = df["Coordenador/Supervisor"]
+        if "Coordenador" not in df.columns:
+            df["Coordenador"] = combinado
+        if "Supervisor" not in df.columns:
+            df["Supervisor"] = combinado
+
     obrig = ["Estação No.", "Estado(UF)", "Responsável da Região", "Coordenador", "Supervisor"]
     faltantes = [c for c in obrig if c not in df.columns]
     if faltantes:
