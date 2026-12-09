@@ -154,9 +154,13 @@ function renderVolumetria(d){
  $('#pctRetidosInfo').textContent=ret.pedidos===null||ret.pedidos===undefined
   ?'Sem dados suficientes para calcular'
   :ret.percentual==null
-   ?fmt(ret.pedidos)+' pedidos com 4+ dias; taxa indisponível'
+   ?fmt(ret.pedidos)+(d.fonte?.modo_fonte==='reconstrucao'
+      ?' pedidos com 4+ dias de atraso previsto (N), não retenção X; taxa indisponível'
+      :' pedidos com 4+ dias; taxa indisponível')
       +(ret.pendencias_outlet?' ('+fmt(ret.pedidos_sem_volume)+' pedidos sem Outlet em '+fmt(ret.pendencias_outlet)+' bases-dia)':'')
-   :fmt(ret.pedidos)+' pedidos com 4+ dias de tempo retido ÷ '+fmt(v.total)+' volumes';
+   :fmt(ret.pedidos)+(d.fonte?.modo_fonte==='reconstrucao'
+    ?' pedidos com 4+ dias de ATRASO após entrega prevista (N), não retenção física X'
+    :' pedidos com 4+ dias de tempo retido')+' ÷ '+fmt(v.total)+' volumes';
  metaKpi($('#pctRetidosMeta'),ret);
  $('#volAviso').textContent=v.aviso||'';
  $('#volAviso').classList.toggle('hidden',!v.aviso);
@@ -190,6 +194,11 @@ function renderKpis(d){
  const atualLabel=p.semana_atual||'Período atual',anteriorLabel=p.semana_anterior||'Período anterior';
  const semanal=!!(p.semana_atual&&p.semana_anterior);
  $('#refDate').textContent=fmtRange(p.inicio,p.fim);
+ if(d.fonte?.modo_fonte==='reconstrucao'){
+  $('#indicatorDesc').textContent=state.indicador==='retidos'
+   ?'Retidos em homologação: a contagem atual é de atraso após entrega prevista (coluna N), NÃO de dias corridos de retenção X.'
+   :'Sem Mov em homologação: Aging calculado por data do relatório (A) menos última movimentação (M). Confrontar com faixas O do JMS.';
+ }
  $('#basesVarHead').textContent=semanal?'Variação semanal':'Variação do período';
  ['3','10'].forEach(c=>{
   const m=d.metrics['acima_'+c],v=varHtml(m.variacao);
