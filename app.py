@@ -678,16 +678,20 @@ def comparacao_pacotes_unicos(
     data_final: str = '',
     uf: str = '', sc: str = '', base: str = '',
 ):
-    """Remessas unicas dentro de cada semana dos KPIs 4+ e 11+ dias.
+    """Remessas unicas e variacao entre dois periodos de IGUAL duracao.
 
-    As duas semanas sao deduplicadas separadamente; acumulado oficial
-    continua vindo da consulta de dashboard.
+    1 dia selecionado compara com 1 dia anterior; 7 dias com 7 dias.
+    COUNT(DISTINCT remessa) independente por periodo: remessa repetida
+    entre dias conta uma vez, mas uma remessa presente nas duas semanas
+    conta uma vez em cada. Acumulado fica independente.
     """
     raw = carregar()
     inicio, fim, _ = resolver_periodo(raw, indicador, data_inicial, data_final)
     retorno = {
         "anterior": {"acima_3": None, "acima_10": None},
         "atual": {"acima_3": None, "acima_10": None},
+        "variacao": {"acima_3": None, "acima_10": None},
+        "periodos": {},
         "aviso": "",
     }
     if inicio is None or fim is None:
@@ -696,6 +700,21 @@ def comparacao_pacotes_unicos(
     dias = (fim - inicio).days + 1
     fim_anterior = inicio - timedelta(days=1)
     inicio_anterior = fim_anterior - timedelta(days=dias - 1)
+    datas_carregadas = set(datas_disponiveis(raw, indicador))
+    completos = {
+        "anterior": all(d in datas_carregadas
+                         for d in datas_entre(inicio_anterior, fim_anterior)),
+        "atual": all(d in datas_carregadas
+                      for d in datas_entre(inicio, fim)),
+    }
+    retorno["periodos"] = {
+        "anterior_inicio": inicio_anterior.isoformat(),
+        "anterior_fim": fim_anterior.isoformat(),
+        "atual_inicio": inicio.isoformat(),
+        "atual_fim": fim.isoformat(),
+        "anterior_completo": completos["anterior"],
+        "atual_completo": completos["atual"],
+    }
     df = filtrar(raw, indicador, uf, sc, base)
     codigos = sorted({
         str(x) for x in df.loc[
@@ -733,10 +752,29 @@ def comparacao_pacotes_unicos(
                     avisos.append(f"{periodo} {sufixo}+ com remessa em branco")
                 else:
                     retorno[periodo][chave] = consultado[f"unicos_{sufixo}"]
+        # Contagem DISTINTA por periodo. A mesma remessa pode aparecer
+        # uma vez em cada semana, mas nunca duas vezes na MESMA semana.
+        # Variação é calculada exclusivamente entre remessas UNICAS,
+        # nunca pela soma de pedidos/snapshots (acumulado).
+        if not completos["anterior"] or not completos["atual"]:
+            avisos.append(
+                "Periodo anterior ou atual sem todos os dias carregados; "
+                "variacao de remessas unicas indisponivel"
+            )
+        else:
+            for chave in ("acima_3", "acima_10"):
+                anterior = retorno["anterior"][chave]
+                atual = retorno["atual"][chave]
+                retorno["variacao"][chave] = variacao(atual, anterior)
+                if anterior == 0 and atual and retorno["variacao"][chave] is None:
+                    avisos.append(
+                        f"{chave}: periodo anterior com zero remessas; "
+                        "variacao percentual indefinida"
+                    )
         retorno["aviso"] = "; ".join(avisos)
     except Exception:
         retorno["aviso"] = (
-            "Nao foi possivel conferir os pacotes unicos das semanas "
+            "Nao foi possivel conferir os pacotes unicos dos periodos "
             "no PostgreSQL. Valores nao estimados."
         )
     return retorno
