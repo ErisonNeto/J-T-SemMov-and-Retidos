@@ -55,6 +55,42 @@ class TestReconstrucao(unittest.TestCase):
         with self.assertRaises(ValueError):
             i.consultas_conflito("fonte_invalida")
 
+    def test_retidos_exige_data_com_evidencia_por_arquivo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "datas.csv"
+            nome = "retidos20261203115552.xlsx"
+            cabe = (
+                "arquivo_xlsx;data_real_confirmada_no_jms;evidencia_jms\n"
+            )
+            p.write_text(cabe + f"{nome};2026-12-02;JMS consulta D-1\n",
+                         encoding="utf-8-sig")
+            datas = i.ler_datas_retidos_confirmadas(
+                p, [Path(tmp) / nome]
+            )
+            self.assertEqual(datas[nome], date(2026, 12, 2))
+
+            with self.assertRaisesRegex(ValueError, "nao confirmadas"):
+                i.ler_datas_retidos_confirmadas(p, [
+                    Path(tmp) / "outro_retidos.xlsx"
+                ])
+
+            p.write_text(cabe + f"{nome};2026-12-02;\n",
+                         encoding="utf-8-sig")
+            with self.assertRaisesRegex(ValueError, "obrigatorias juntas"):
+                i.ler_datas_retidos_confirmadas(p, [Path(tmp) / nome])
+
+    def test_retidos_ignora_data_de_exportacao_no_nome(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "datas.csv"
+            nome = "Retidos33620020261203115326.xlsx"
+            p.write_text(
+                "arquivo_xlsx;data_real_confirmada_no_jms;evidencia_jms\n"
+                f"{nome};2026-11-23;Filtro JMS 23-11\n",
+                encoding="utf-8",
+            )
+            result = i.ler_datas_retidos_confirmadas(p, [Path(tmp) / nome])
+            self.assertEqual(result[nome], date(2026, 11, 23))
+
     def test_sem_mov_usa_A_B_K_M_e_nunca_N_como_aging(self):
         row = {
             "A": "2026-11-23", "B": "888002834952817",
